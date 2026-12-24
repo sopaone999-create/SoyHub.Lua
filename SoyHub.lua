@@ -3760,7 +3760,7 @@ OPTS = {
 	aimBone = "Head",
 	smoothness = 0.35,
 	teamCheck = true,
-	visibilityCheck = true,
+	visibilityCheck = false,
 	noRecoil = false,
 	noSpread = false,
 	wallbang = false,
@@ -4101,6 +4101,15 @@ local function applyWeaponMods()
 end
 GAME_HOOKS.applyWeaponMods = applyWeaponMods
 
+-- Detect genuinely full-auto guns so Semi to Full Auto idles (never spams) when one is equipped.
+local function equippedIsFullAuto()
+	local w = getWeaponCfg()
+	if not w then return false end
+	local origMode = STATE.origWeaponModes[w.Id] or w.Mode
+	return origMode == "Auto" and w.Class ~= "Shotgun" and w.Class ~= "Sniper"
+end
+STATE.equippedIsFullAuto = equippedIsFullAuto
+
 registerCleanup(RunService.RenderStepped:Connect(function()
 	if activePanic then return end
 	applyWeaponMods()
@@ -4174,6 +4183,7 @@ local lastTrigger = 0
 local triggerHeld = false
 local silentOldIndex = nil
 local silentMouse = nil
+local silentOldNamecall = nil
 local recoilLastPitch = nil
 local recoilLastShot = 0
 local flyBodyVel = nil
@@ -4226,6 +4236,8 @@ OPTS.chamsOutlineHidden = Color3.fromRGB(255, 200, 120)
 OPTS.lootTextColor = Color3.fromRGB(120, 255, 120)
 OPTS.worldAccentColor = Color3.fromRGB(92, 255, 138)
 OPTS.chams = false
+OPTS.selfChams = false
+OPTS.gunChams = false
 OPTS.chamsStyle = "Galaxy"
 OPTS.chamsTransparency = 0.5
 OPTS.chamsSpeed = 1
@@ -4334,37 +4346,85 @@ registerFeature("Aimbot / Aimlock", {
 	end,
 })
 
-registerFeature("Silent Aim", {
-	name = "Silent Aim", section = combatLeft, icon = ICON.silent,
-	mode = "Hold",
-	apply = function(on)
-		if on then
-			if not silentMouse then silentMouse = getMouse() end
-			if silentMouse and not silentOldIndex then
-				local orig, hookFn
-				hookFn = function(self, idx)
-					if idx == "Hit" and FEATURES["Silent Aim"] and FEATURES["Silent Aim"].active and currentAim then
-						if checkcaller() then return orig(self, idx) end
-						return CFrame.new(currentAim.part.Position)
-					end
-					return orig(self, idx)
-				end
-				local ok, res = pcall(function() return hookmetamethod(silentMouse, "__index", hookFn) end)
-				if ok then
-					orig = res
-					silentOldIndex = orig
-					registerCleanup(function()
-						if silentMouse and silentOldIndex then
-							pcall(function() hookmetamethod(silentMouse, "__index", silentOldIndex) end)
+-- Silent Aim: ROB RUNNER's WeaponController fires through Workspace:Raycast (not mouse.Hit),
+-- so hook both mouse.Hit/Target (__index) and Workspace:Raycast / FindPartOnRay (__namecall).
+local silentHookWrap = (type(newcclosure) == "function") and newcclosure or function(fn) return fn end
+local function silentNearShooter(origin)
+	local cam = getCamera()
+	if cam and (origin - cam.CFrame.Position).Magnitude < 30 then return true end
+	local root = getRoot()
+	return root ~= nil and (origin - root.Position).Magnitude < 30
+end
+local function silentAimDir(origin, oldLen)
+	if not currentAim or not currentAim.part or not currentAim.part.Parent then return nil end
+	local to = currentAim.part.Position - origin
+	local dist = to.Magnitude
+	if dist < 0.01 then return nil end
+	return to.Unit * math.max(oldLen, dist + 8)
+end
+local function silentActive()
+	local f = FEATURES and FEATURES["Silent Aim"]
+	return f and f.active and currentAim and currentAim.part and currentAim.part.Parent or false
+end
+
+local function installSilentHooks()
+	if silentOldNamecall then return end
+	if not silentMouse then silentMouse = getMouse() end
+	pcall(function()
+		silentOldIndex = hookmetamethod(game, "__index", silentHookWrap(function(self, idx)
+			if not checkcaller() and silentActive() and self == silentMouse then
+				if idx == "Hit" then return CFrame.new(currentAim.part.Position) end
+				if idx == "Target" then return currentAim.part end
+			end
+			return silentOldIndex(self, idx)
+		end))
+	end)
+	pcall(function()
+		silentOldNamecall = hookmetamethod(game, "__namecall", silentHookWrap(function(self, ...)
+			if not checkcaller() and silentActive() and self == Workspace then
+				local method = getnamecallmethod()
+				if method == "Raycast" then
+					local args = table.pack(...)
+					local o, d = args[1], args[2]
+					if typeof(o) == "Vector3" and typeof(d) == "Vector3" and d.Magnitude > 20 and silentNearShooter(o) then
+						local dir = silentAimDir(o, d.Magnitude)
+						if dir then
+							args[2] = dir
+							return silentOldNamecall(self, table.unpack(args, 1, args.n))
 						end
-						silentOldIndex = nil
-					end)
+					end
+				elseif method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" or method == "FindPartOnRay" then
+					local args = table.pack(...)
+					local r = args[1]
+					if typeof(r) == "Ray" and r.Direction.Magnitude > 20 and silentNearShooter(r.Origin) then
+						local dir = silentAimDir(r.Origin, r.Direction.Magnitude)
+						if dir then
+							args[1] = Ray.new(r.Origin, dir)
+							return silentOldNamecall(self, table.unpack(args, 1, args.n))
+						end
+					end
 				end
 			end
-		end
+			return silentOldNamecall(self, ...)
+		end))
+	end)
+	registerCleanup(function()
+		if silentOldIndex then pcall(function() hookmetamethod(game, "__index", silentOldIndex) end); silentOldIndex = nil end
+		if silentOldNamecall then pcall(function() hookmetamethod(game, "__namecall", silentOldNamecall) end); silentOldNamecall = nil end
+	end)
+end
+
+STATE.silentHooksInstalled = function() return silentOldNamecall ~= nil end
+
+registerFeature("Silent Aim", {
+	name = "Silent Aim", section = combatLeft, icon = ICON.silent,
+	mode = "Toggle",
+	apply = function(on)
+		if on then installSilentHooks() end
 	end,
 	tick = function(dt, f)
 		currentAim = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius)
+		if f.active and not silentOldNamecall then installSilentHooks() end
 	end,
 })
 
@@ -4411,7 +4471,7 @@ end
 
 registerFeature("Triggerbot", {
 	name = "Triggerbot", section = combatLeft, icon = ICON.trigger,
-	mode = "Hold",
+	mode = "Toggle",
 	apply = function(on)
 		if not on then
 			if triggerHeld then
@@ -4548,6 +4608,13 @@ registerFeature("Semi to Full Auto", {
 	end,
 	tick = function(dt, f)
 		if not f.active then return end
+		-- full-auto guns are detected: let the game's own hold-to-fire handle them
+		if equippedIsFullAuto() then
+			semiSpamNext = 0
+			if semiSpamPressed then pcall(STATE.mouse1releaseSafe); semiSpamPressed = false end
+			semiSpamReleaseAt = 0
+			return
+		end
 		local now = os.clock()
 		if semiSpamReleaseAt > 0 and now >= semiSpamReleaseAt then
 			pcall(STATE.mouse1releaseSafe)
@@ -5510,12 +5577,22 @@ local chamsTintHues = {
 	Magenta = 0.88, Crimson = 0.99, Amber = 0.11, Ice = 0.57,
 }
 
+-- Shared chams palette/tint/speed for player, self and gun chams
+local function computeChamColors(t, i, ratio)
+	local fn = chamsPalette[OPTS.chamsStyle or "Galaxy"] or chamsPalette.Galaxy
+	local fill, outline = fn(t, i, ratio)
+	local tintHue = chamsTintHues[OPTS.chamsTint or "Auto"]
+	if tintHue then
+		fill = fill:Lerp(Color3.fromHSV(tintHue, 0.9, 0.45), 0.7)
+		outline = outline:Lerp(Color3.fromHSV(tintHue, 0.95, 1), 0.7)
+	end
+	return fill, outline
+end
+
 function updateChams()
 	local now = os.clock()
 	if now - chamsLast < 0.045 then return end
 	chamsLast = now
-	local style = OPTS.chamsStyle or "Galaxy"
-	local fn = chamsPalette[style] or chamsPalette.Galaxy
 	local t = now * (OPTS.chamsSpeed or 1)
 	local seen = {}
 	for i, target in ipairs(getTargetChars(false)) do
@@ -5535,12 +5612,7 @@ function updateChams()
 				table.insert(STATE.featureDrawings, hl)
 			end
 			local ratio = math.clamp(target.hum.Health / math.max(1, target.hum.MaxHealth), 0, 1)
-			local fill, outline = fn(t, i, ratio)
-			local tintHue = chamsTintHues[OPTS.chamsTint or "Auto"]
-			if tintHue then
-				fill = fill:Lerp(Color3.fromHSV(tintHue, 0.9, 0.45), 0.7)
-				outline = outline:Lerp(Color3.fromHSV(tintHue, 0.95, 1), 0.7)
-			end
+			local fill, outline = computeChamColors(t, i, ratio)
 			pcall(function()
 				hl.FillColor = fill
 				hl.OutlineColor = outline
@@ -5555,6 +5627,70 @@ function updateChams()
 			chamsHighlights[uid] = nil
 		end
 	end
+end
+
+local selfChamHL = nil
+function updateSelfChams()
+	local char = getChar()
+	if not (OPTS.selfChams and char) then
+		if selfChamHL then pcall(function() selfChamHL:Destroy() end); selfChamHL = nil end
+		return
+	end
+	if not selfChamHL or selfChamHL.Parent ~= char then
+		if selfChamHL then pcall(function() selfChamHL:Destroy() end) end
+		selfChamHL = Instance.new("Highlight")
+		selfChamHL.Name = "SoyHubSelfChams"
+		selfChamHL.Adornee = char
+		selfChamHL.FillTransparency = OPTS.chamsTransparency or 0.5
+		selfChamHL.OutlineTransparency = 0.05
+		selfChamHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		selfChamHL.Parent = char
+		table.insert(STATE.featureDrawings, selfChamHL)
+	end
+	local fill, outline = computeChamColors(os.clock() * (OPTS.chamsSpeed or 1), 0, 1)
+	pcall(function()
+		selfChamHL.FillColor = fill
+		selfChamHL.OutlineColor = outline
+		selfChamHL.FillTransparency = OPTS.chamsTransparency or 0.5
+		selfChamHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	end)
+end
+
+local gunChamHL = nil
+local function getGunAdornee()
+	local char = getChar()
+	if not char then return nil end
+	local gun = char:FindFirstChild("Gun")
+	if gun and (gun:IsA("Model") or gun:IsA("BasePart")) then return gun end
+	for _, obj in ipairs(char:GetChildren()) do
+		if obj:IsA("Tool") then return obj end
+	end
+	return nil
+end
+function updateGunChams()
+	local adornee = OPTS.gunChams and getGunAdornee() or nil
+	if not adornee then
+		if gunChamHL then pcall(function() gunChamHL:Destroy() end); gunChamHL = nil end
+		return
+	end
+	if not gunChamHL or gunChamHL.Parent ~= adornee then
+		if gunChamHL then pcall(function() gunChamHL:Destroy() end) end
+		gunChamHL = Instance.new("Highlight")
+		gunChamHL.Name = "SoyHubGunChams"
+		gunChamHL.Adornee = adornee
+		gunChamHL.FillTransparency = OPTS.chamsTransparency or 0.5
+		gunChamHL.OutlineTransparency = 0.05
+		gunChamHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		gunChamHL.Parent = adornee
+		table.insert(STATE.featureDrawings, gunChamHL)
+	end
+	local fill, outline = computeChamColors(os.clock() * (OPTS.chamsSpeed or 1), 1, 1)
+	pcall(function()
+		gunChamHL.FillColor = fill
+		gunChamHL.OutlineColor = outline
+		gunChamHL.FillTransparency = OPTS.chamsTransparency or 0.5
+		gunChamHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	end)
 end
 
 function updateCrosshair()
@@ -5713,6 +5849,19 @@ visualRight:Slider({
 	DisplayMethod = "Value", Precision = 1, Suffix = "x",
 	Callback = function(v) OPTS.chamsSpeed = v end,
 }, "ChamsSpeed")
+
+registerFeature("Self Chams", {
+	name = "Self Chams", section = visualRight, icon = ICON.chams,
+	mode = "Toggle",
+	apply = function(on) OPTS.selfChams = on; if not on then updateSelfChams() end end,
+	tick = updateSelfChams,
+})
+registerFeature("Gun Chams", {
+	name = "Gun Chams", section = visualRight, icon = ICON.chams,
+	mode = "Toggle",
+	apply = function(on) OPTS.gunChams = on; if not on then updateGunChams() end end,
+	tick = updateGunChams,
+})
 
 registerFeature("Fullbright & No Fog", {
 	name = "Fullbright", section = visualRight, icon = ICON.light,
