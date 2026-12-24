@@ -644,6 +644,7 @@ local ICON = {
 	norecoil = "rbxassetid://7734056608",    -- shield
 	wall = "rbxassetid://7743868936",        -- layers
 	speed = "rbxassetid://7743867090",       -- fast-forward
+	reload = "rbxassetid://7743867090",
 	wind = "rbxassetid://7743878264",        -- wind
 	ghost = "rbxassetid://7743868000",       -- ghost
 	jump = "rbxassetid://7733992789",        -- map-pin
@@ -859,7 +860,9 @@ local function refreshTabHighlight()
 				end
 				setIfChanged(stroke, "Color", col)
 				setIfChanged(stroke, "Thickness", th)
-				setIfChanged(stroke, "Transparency", 0)
+				-- Only the active tab gets a subtle outline; inactive tabs stay clean.
+				-- Writing 0 for every tab draws top/bottom horizontal lines on all tabs.
+				setIfChanged(stroke, "Transparency", active and 0.35 or 1)
 			end
 			if n then setIfChanged(n, "TextColor3", active and (headerTint or appearance.text or Color3.fromRGB(220,255,228)) or (appearance.dim or Color3.fromRGB(110,160,125))) end
 			local wrap = tab:FindFirstChild("SoyHubTabIconWrap")
@@ -915,7 +918,8 @@ local function styleObject(obj, base)
 	appearance.input = appearance.input or Color3.fromRGB(16,30,22)
 	if not obj then return end
 	if obj.Name == "SoyHubModeMenu" or obj.Name == "SoyHubModeLink" or obj:FindFirstAncestor("SoyHubModeMenu") then return end
-	if obj.Name == "SoyHubBrandS" or obj.Name == "SoyHubBrandSStroke" or obj.Name == "SoyHubMiniS" or obj.Name == "SoyHubMiniSStroke" then
+	if obj.Name == "SoyHubBrandS" or obj.Name:sub(1, 18) == "SoyHubBrandSStroke"
+		or obj.Name == "SoyHubMiniS" or obj.Name == "SoyHubMiniSStroke" then
 		if obj.Name == "SoyHubBrandSBlock" then
 			setIfChanged(obj, "BackgroundColor3", appearance.accent)
 		end
@@ -977,7 +981,7 @@ local function styleObject(obj, base)
 			strokeColor = (preset and preset.strokeTint) or accentMix(0.84)
 		end
 		setIfChanged(obj, "Color", strokeColor)
-		setIfChanged(obj, "Transparency", 0)
+		setIfChanged(obj, "Transparency", (obj.Name == "TabSwitcherUIStroke" and not active) and 1 or 0)
 		setIfChanged(obj, "Thickness", thickness)
 		if obj.Name == "TabSwitcherUIStroke" then
 			pcall(function() obj.ApplyStrokeMode = Enum.ApplyStrokeMode.Border end)
@@ -1436,35 +1440,72 @@ function normalizeSpacing(root)
 	end
 end
 
--- Sharp straight-line "Super S" graffiti mark (6 angular strokes, no pixel blocks / no box)
-local superSStrokes = {
-	{ 0.92, 0.06,  0.16, 0.06 }, -- top bar
-	{ 0.16, 0.06,  0.10, 0.42 }, -- upper left slant
-	{ 0.10, 0.42,  0.88, 0.54 }, -- middle diagonal
-	{ 0.88, 0.54,  0.90, 0.94 }, -- lower right slant
-	{ 0.90, 0.94,  0.10, 0.94 }, -- bottom bar
-	{ 0.10, 0.94,  0.24, 0.76 }, -- sharp tail flick
+-- Smooth bold emblem "Super S" ribbon: sharp tapered tips, dark outline and a
+-- soft bevel highlight — same green shade, no crude sticks, no animation.
+local superSRibbon = {
+	{ 0.94, 0.14, 0.58 }, { 0.78, 0.07, 0.88 }, { 0.55, 0.07, 1.00 },
+	{ 0.34, 0.12, 1.00 }, { 0.20, 0.24, 0.96 }, { 0.22, 0.37, 0.90 },
+	{ 0.40, 0.45, 0.94 }, { 0.62, 0.52, 1.00 }, { 0.80, 0.61, 0.98 },
+	{ 0.84, 0.75, 0.92 }, { 0.70, 0.88, 0.90 }, { 0.48, 0.93, 0.92 },
+	{ 0.26, 0.90, 0.80 }, { 0.09, 0.80, 0.52 },
 }
+local function superSSegment(host, name, z)
+	local f = host:FindFirstChild(name)
+	if not f then
+		f = Instance.new("Frame")
+		f.Name = name
+		f.BorderSizePixel = 0
+		f.AnchorPoint = Vector2.new(0.5, 0.5)
+		f.ZIndex = z
+		f.Parent = host
+	end
+	return f
+end
+local function superSCorner(frame, radius)
+	local c = frame:FindFirstChildOfClass("UICorner")
+	if not c then c = Instance.new("UICorner"); c.Parent = frame end
+	c.CornerRadius = UDim.new(0, radius)
+end
 local function layoutSuperS(host, w, h, thick, strokeName)
-	for i, seg in ipairs(superSStrokes) do
-		local line = host:FindFirstChild(strokeName .. i)
-		if not line then
-			line = Instance.new("Frame")
-			line.Name = strokeName .. i
-			line:SetAttribute("StrokeIndex", i)
-			line.BorderSizePixel = 0
-			line.AnchorPoint = Vector2.new(0.5, 0.5)
-			line.ZIndex = host.ZIndex
-			line.Parent = host
-		end
-		local x1, y1, x2, y2 = seg[1] * w, seg[2] * h, seg[3] * w, seg[4] * h
+	local accent = appearance.accent or Color3.fromRGB(92, 255, 138)
+	local outlineCol = accent:Lerp(Color3.fromRGB(8, 18, 12), 0.72)
+	local bevelCol = accent:Lerp(Color3.new(1, 1, 1), 0.35)
+	for i = 1, #superSRibbon - 1 do
+		local a, b = superSRibbon[i], superSRibbon[i + 1]
+		local x1, y1, t1 = a[1] * w, a[2] * h, a[3]
+		local x2, y2, t2 = b[1] * w, b[2] * h, b[3]
 		local dx, dy = x2 - x1, y2 - y1
 		local len = math.sqrt(dx * dx + dy * dy)
-		setIfChanged(line, "Size", UDim2.fromOffset(math.max(2, len + thick * 0.55), thick))
-		setIfChanged(line, "Position", UDim2.fromOffset((x1 + x2) * 0.5, (y1 + y2) * 0.5))
-		setIfChanged(line, "Rotation", math.deg(math.atan2(dy, dx)))
-		setIfChanged(line, "BackgroundColor3", appearance.accent or Color3.fromRGB(92,255,138))
-		setIfChanged(line, "BackgroundTransparency", 0)
+		local ang = math.deg(math.atan2(dy, dx))
+		local mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+		local t = (t1 + t2) * 0.5 * thick
+
+		-- crisp dark emblem border
+		local ov = superSSegment(host, strokeName .. "O" .. i, host.ZIndex + 1)
+		setIfChanged(ov, "Size", UDim2.fromOffset(len + t + 5, t + 5))
+		setIfChanged(ov, "Position", UDim2.fromOffset(mx, my))
+		setIfChanged(ov, "Rotation", ang)
+		setIfChanged(ov, "BackgroundColor3", outlineCol)
+		setIfChanged(ov, "BackgroundTransparency", 0)
+		superSCorner(ov, (t + 5) * 0.5)
+
+		-- smooth bold green ribbon
+		local f = superSSegment(host, strokeName .. i, host.ZIndex + 2)
+		setIfChanged(f, "Size", UDim2.fromOffset(len + t, t))
+		setIfChanged(f, "Position", UDim2.fromOffset(mx, my))
+		setIfChanged(f, "Rotation", ang)
+		setIfChanged(f, "BackgroundColor3", accent)
+		setIfChanged(f, "BackgroundTransparency", 0)
+		superSCorner(f, t * 0.5)
+
+		-- subtle top bevel highlight
+		local hi = superSSegment(host, strokeName .. "H" .. i, host.ZIndex + 3)
+		setIfChanged(hi, "Size", UDim2.fromOffset(len * 0.86, math.max(1.5, t * 0.24)))
+		setIfChanged(hi, "Position", UDim2.fromOffset(mx - 1, my - t * 0.24))
+		setIfChanged(hi, "Rotation", ang)
+		setIfChanged(hi, "BackgroundColor3", bevelCol)
+		setIfChanged(hi, "BackgroundTransparency", 0.42)
+		superSCorner(hi, t * 0.12)
 	end
 end
 local function ensureSuperSLogo(sidebar)
@@ -1482,11 +1523,11 @@ local function ensureSuperSLogo(sidebar)
 	local thick = math.max(6, math.floor(baseW * 0.075 * stillScale + 0.5))
 	local host = sg or sidebar
 	local logo = host:FindFirstChild("SoyHubBrandS")
-	if logo and logo:GetAttribute("Pattern") ~= "line6" then pcall(function() logo:Destroy() end); logo = nil end
+	if logo and logo:GetAttribute("Pattern") ~= "ribbon14" then pcall(function() logo:Destroy() end); logo = nil end
 	if not logo then
 		logo = Instance.new("Frame")
 		logo.Name = "SoyHubBrandS"
-		logo:SetAttribute("Pattern", "line6")
+		logo:SetAttribute("Pattern", "ribbon14")
 		logo.BackgroundTransparency = 1
 		logo.BorderSizePixel = 0
 		logo.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -2549,6 +2590,79 @@ OPTS.lootChamTransparency = (OPTS.lootChamTransparency ~= nil) and OPTS.lootCham
 OPTS.lootChams = OPTS.lootChams == true
 OPTS.lootShowAll = OPTS.lootShowAll == true
 OPTS.worldAccentColor = OPTS.worldAccentColor or Color3.fromRGB(92,255,138)
+
+-- Visual / ESP visible & hidden color presets (usable directly from Visual tab)
+local VISUAL_SWATCHES = {
+	Red = Color3.fromRGB(255, 70, 70),
+	Blue = Color3.fromRGB(70, 140, 255),
+	Green = Color3.fromRGB(120, 255, 160),
+	Cyan = Color3.fromRGB(80, 230, 255),
+	Magenta = Color3.fromRGB(240, 100, 255),
+	Yellow = Color3.fromRGB(255, 220, 90),
+	White = Color3.fromRGB(255, 255, 255),
+	Orange = Color3.fromRGB(255, 150, 70),
+	Purple = Color3.fromRGB(170, 120, 255),
+	Black = Color3.fromRGB(40, 45, 55),
+}
+local VISUAL_SWATCH_NAMES = { "Preset", "Red", "Blue", "Green", "Cyan", "Magenta", "Yellow", "White", "Orange", "Purple", "Black" }
+local VISUAL_PRESET_LIST = {
+	"Hacker Green", "Red / Blue", "Blue / Red", "Cyan / Magenta",
+	"White / Red", "Yellow / Purple", "Ghost / Mono",
+}
+local VISUAL_PRESETS = {
+	["Hacker Green"] = { visible = VISUAL_SWATCHES.Green, hidden = VISUAL_SWATCHES.Red, nameVis = VISUAL_SWATCHES.White, nameHid = Color3.fromRGB(255,190,190), loot = VISUAL_SWATCHES.Yellow },
+	["Red / Blue"] = { visible = VISUAL_SWATCHES.Red, hidden = VISUAL_SWATCHES.Blue, nameVis = VISUAL_SWATCHES.Red, nameHid = VISUAL_SWATCHES.Blue, loot = VISUAL_SWATCHES.Red },
+	["Blue / Red"] = { visible = VISUAL_SWATCHES.Blue, hidden = VISUAL_SWATCHES.Red, nameVis = VISUAL_SWATCHES.Blue, nameHid = VISUAL_SWATCHES.Red, loot = VISUAL_SWATCHES.Cyan },
+	["Cyan / Magenta"] = { visible = VISUAL_SWATCHES.Cyan, hidden = VISUAL_SWATCHES.Magenta, nameVis = VISUAL_SWATCHES.Cyan, nameHid = VISUAL_SWATCHES.Magenta, loot = VISUAL_SWATCHES.Cyan },
+	["White / Red"] = { visible = VISUAL_SWATCHES.White, hidden = VISUAL_SWATCHES.Red, nameVis = VISUAL_SWATCHES.White, nameHid = VISUAL_SWATCHES.Red, loot = VISUAL_SWATCHES.White },
+	["Yellow / Purple"] = { visible = VISUAL_SWATCHES.Yellow, hidden = VISUAL_SWATCHES.Purple, nameVis = VISUAL_SWATCHES.Yellow, nameHid = VISUAL_SWATCHES.Purple, loot = VISUAL_SWATCHES.Yellow },
+	["Ghost / Mono"] = { visible = VISUAL_SWATCHES.White, hidden = Color3.fromRGB(110,125,140), nameVis = VISUAL_SWATCHES.White, nameHid = Color3.fromRGB(110,125,140), loot = VISUAL_SWATCHES.White },
+}
+-- Each Visual-tab dropdown maps to one OPTS color key (visible/hidden pairs)
+local VISUAL_COLOR_OPTIONS = {
+	{ "Box Visible", "espBoxColorVisible" }, { "Box Hidden", "espBoxColorHidden" },
+	{ "Name Visible", "espNameColorVisible" }, { "Name Hidden", "espNameColorHidden" },
+	{ "Skeleton Visible", "espSkeletonColorVisible" }, { "Skeleton Hidden", "espSkeletonColorHidden" },
+	{ "Tracer Visible", "espTracerColorVisible" }, { "Tracer Hidden", "espTracerColorHidden" },
+	{ "Distance Visible", "espDistanceColorVisible" }, { "Distance Hidden", "espDistanceColorHidden" },
+	{ "Head Dot Visible", "espHeadDotColorVisible" }, { "Head Dot Hidden", "espHeadDotColorHidden" },
+	{ "Chams Fill Visible", "chamsFillVisible" }, { "Chams Fill Hidden", "chamsFillHidden" },
+	{ "Outline Visible", "chamsOutlineVisible" }, { "Outline Hidden", "chamsOutlineHidden" },
+	{ "Loot Text", "lootTextColor" }, { "World Accent", "worldAccentColor" },
+}
+local function applyVisualPreset(name)
+	local p = VISUAL_PRESETS[name]
+	if not p then return end
+	OPTS.visualColorPreset = name
+	OPTS.espBoxColorVisible, OPTS.espSkeletonColorVisible = p.visible, p.visible
+	OPTS.espTracerColorVisible, OPTS.espHeadDotColorVisible = p.visible, p.visible
+	OPTS.espBoxColorHidden, OPTS.espSkeletonColorHidden = p.hidden, p.hidden
+	OPTS.espTracerColorHidden, OPTS.espHeadDotColorHidden = p.hidden, p.hidden
+	OPTS.espNameColorVisible = p.nameVis
+	OPTS.espNameColorHidden = p.nameHid
+	OPTS.espDistanceColorVisible = p.visible
+	OPTS.espDistanceColorHidden = p.hidden
+	OPTS.chamsFillVisible, OPTS.chamsOutlineVisible = p.visible, p.visible
+	OPTS.chamsFillHidden, OPTS.chamsOutlineHidden = p.hidden, p.hidden
+	OPTS.lootTextColor = p.loot
+	OPTS.worldAccentColor = p.visible
+	OPTS.chamsVisibilityColors = true
+	pcall(function() if clearEsp then clearEsp() end end)
+	pcall(function() if STATE.refreshVisualDropdowns then STATE.refreshVisualDropdowns() end end)
+end
+local function setVisualOptionColor(key, colorName)
+	if colorName == "Preset" or colorName == nil then return end
+	local col = VISUAL_SWATCHES[colorName]
+	if not col then return end
+	OPTS[key] = col
+	if key:find("chams", 1, true) then OPTS.chamsVisibilityColors = true end
+	pcall(function() if clearEsp then clearEsp() end end)
+end
+STATE.applyVisualPreset = applyVisualPreset
+STATE.visualSwatches = VISUAL_SWATCHES
+STATE.visualColorOptions = VISUAL_COLOR_OPTIONS
+STATE.visualSwatchNames = VISUAL_SWATCH_NAMES
+STATE.visualPresetList = VISUAL_PRESET_LIST
 
 menuLeft:Colorpicker({
 	Name = "Accent",
@@ -3760,6 +3874,7 @@ registerCleanup(RunService.RenderStepped:Connect(function(dt)
 end))
 
 -- shared settings/options bag for feature modules
+local _oldOpts = OPTS
 OPTS = {
 	aimKey = Enum.KeyCode.E,
 	aimEnabled = false,
@@ -3790,6 +3905,7 @@ OPTS = {
 	espSkeleton = false,
 	espHealth = true,
 	espWeapon = true,
+	espCarried = true,
 	lootEsp = false,
 	chams = false,
 	chamsTint = "Auto",
@@ -3804,6 +3920,10 @@ OPTS = {
 	streamerMode = false,
 	watermark = false,
 }
+-- Preserve color/default fields assigned earlier on the shared OPTS table.
+for k, v in pairs(_oldOpts) do
+	if OPTS[k] == nil then OPTS[k] = v end
+end
 
 STATE.featureOpts = OPTS
 
@@ -4010,6 +4130,8 @@ local GAME_HOOKS = {}
 local gameRemotes = ReplicatedStorage:FindFirstChild("Remotes")
 GAME_HOOKS.actionRemote = gameRemotes and gameRemotes:FindFirstChild("Action")
 GAME_HOOKS.fireRemote = gameRemotes and gameRemotes:FindFirstChild("Fire")
+GAME_HOOKS.reloadRemote = gameRemotes and gameRemotes:FindFirstChild("Reload")
+GAME_HOOKS.reloadCancelRemote = gameRemotes and gameRemotes:FindFirstChild("ReloadCancel")
 GAME_HOOKS.motionRemote = gameRemotes and gameRemotes:FindFirstChild("Motion")
 GAME_HOOKS.pushRemote = gameRemotes and gameRemotes:FindFirstChild("Push")
 GAME_HOOKS.gameConfig = require(ReplicatedStorage.Shared.Config.GameConfig)
@@ -4067,6 +4189,7 @@ GAME_HOOKS.getWeaponFireInfo = getWeaponFireInfo
 -- All originals are remembered and restored on disable / cleanup / reload.
 STATE.origWeaponModes = STATE.origWeaponModes or {}
 STATE.origStatIntervals = STATE.origStatIntervals or {}
+STATE.origStatReloadTimes = STATE.origStatReloadTimes or {}
 
 STATE.restoreWeaponMods = function()
 	for id, mode in pairs(STATE.origWeaponModes or {}) do
@@ -4080,13 +4203,19 @@ STATE.restoreWeaponMods = function()
 		pcall(function() stat.FireInterval = fi end)
 	end
 	table.clear(STATE.origStatIntervals or {})
+	for stat, rt in pairs(STATE.origStatReloadTimes or {}) do
+		pcall(function() stat.ReloadTime = rt end)
+	end
+	table.clear(STATE.origStatReloadTimes or {})
 end
 
 local function applyWeaponMods()
 	local semiFeat = FEATURES and FEATURES["Semi to Full Auto"]
 	local rapidFeat = FEATURES and FEATURES["Rapid Fire"]
-	local semiOn = semiFeat and semiFeat.active or false
+	local instantFeat = FEATURES and FEATURES["Instant Reload"]
+	local semiOn = (semiFeat and semiFeat.active) or (instantFeat and instantFeat.active) or false
 	local rapidOn = rapidFeat and rapidFeat.active or false
+	local instantOn = instantFeat and instantFeat.active or false
 	local mult = rapidOn and math.clamp(tonumber(OPTS.rapidFireMult) or 2, 1, 5) or 1
 
 	-- Make semi-auto guns (snipers, shotguns, pistols) hold-to-fire like full auto
@@ -4112,10 +4241,17 @@ local function applyWeaponMods()
 		local cache = debug.getupvalue(mod.Compute, 4)
 		if type(cache) ~= "table" then return end
 		for _, stat in pairs(cache) do
-			if type(stat) == "table" and type(stat.FireInterval) == "number" then
-				if STATE.origStatIntervals[stat] == nil then STATE.origStatIntervals[stat] = stat.FireInterval end
-				local want = math.max(0.02, STATE.origStatIntervals[stat] / mult)
-				if math.abs(stat.FireInterval - want) > 1e-5 then stat.FireInterval = want end
+			if type(stat) == "table" then
+				if type(stat.FireInterval) == "number" then
+					if STATE.origStatIntervals[stat] == nil then STATE.origStatIntervals[stat] = stat.FireInterval end
+					local want = math.max(0.02, STATE.origStatIntervals[stat] / mult)
+					if math.abs(stat.FireInterval - want) > 1e-5 then stat.FireInterval = want end
+				end
+				if type(stat.ReloadTime) == "number" then
+					if STATE.origStatReloadTimes[stat] == nil then STATE.origStatReloadTimes[stat] = stat.ReloadTime end
+					local want = instantOn and 0.00001 or STATE.origStatReloadTimes[stat]
+					if math.abs(stat.ReloadTime - want) > 1e-6 then stat.ReloadTime = want end
+				end
 			end
 		end
 	end)
@@ -4131,6 +4267,67 @@ local function equippedIsFullAuto()
 end
 STATE.equippedIsFullAuto = equippedIsFullAuto
 
+-- Instant Reload / Instant Swap / Shoot Mid Reload:
+-- Reach the client reload-lock upvalue (u79) shared by WeaponController.step and .Reload.
+-- No global hook is used; originals are simply zeroed when Instant Reload is active.
+local lastReloadCancelAt = 0
+local function getReloadController()
+	if STATE.reloadController then return STATE.reloadController end
+	local ok, ctrl = pcall(function()
+		local wcScript = LocalPlayer.PlayerScripts.Client.Controllers:FindFirstChild("WeaponController")
+		local wc = require(wcScript)
+		local step = filtergc("function", { Constants = { "ReloadCancel" } }, true)
+		if type(step) ~= "function" then return nil end
+		local info = debug.getinfo(step)
+		if not (info.short_src and info.short_src:find("WeaponController", 1, true)) then return nil end
+		local reload = wc and wc.Reload
+		if type(reload) ~= "function" then return nil end
+		local lockIdx
+		for i = 1, info.nups do
+			local v = debug.getupvalue(step, i)
+			if type(v) == "number" then
+				local prev = v
+				pcall(function() debug.setupvalue(step, i, 98765.5) end)
+				local shared = debug.getupvalue(reload, 2)
+				pcall(function() debug.setupvalue(step, i, prev) end)
+				if shared == 98765.5 then lockIdx = i break end
+			end
+		end
+		if not lockIdx then return nil end
+		return {
+			step = step, lockIdx = lockIdx,
+			store = debug.getupvalue(step, 4),
+			audio = debug.getupvalue(step, 11),
+			reloadCancel = GAME_HOOKS.reloadCancelRemote,
+		}
+	end)
+	if ok and ctrl then STATE.reloadController = ctrl end
+	return ok and ctrl or nil
+end
+
+STATE.clearReloadLock = function(forceCancel)
+	local ctrl = getReloadController()
+	if not ctrl then return false end
+	local lock = debug.getupvalue(ctrl.step, ctrl.lockIdx)
+	local reloading = ctrl.store and type(ctrl.store.Get) == "function" and ctrl.store.Get("Reloading") or nil
+	local hadReload = (type(lock) == "number" and lock > 0) or reloading ~= nil
+	pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
+	pcall(function() if ctrl.store and type(ctrl.store.Set) == "function" then ctrl.store.Set("Reloading", nil) end end)
+	pcall(function() if ctrl.audio and type(ctrl.audio.CancelReload) == "function" then ctrl.audio:CancelReload() end end)
+	pcall(function()
+		local ammo = ctrl.store and type(ctrl.store.Get) == "function" and ctrl.store.Get("Ammo")
+		if type(ammo) == "table" and ammo.Max then
+			ctrl.store.Set("Ammo", { Mag = ammo.Max, Reserve = ammo.Reserve, Max = ammo.Max })
+		end
+	end)
+	local now = os.clock()
+	if ctrl.reloadCancel and (forceCancel or hadReload) and now - lastReloadCancelAt > 0.08 then
+		lastReloadCancelAt = now
+		pcall(function() ctrl.reloadCancel:FireServer() end)
+	end
+	return true
+end
+
 registerCleanup(RunService.RenderStepped:Connect(function()
 	if activePanic then return end
 	applyWeaponMods()
@@ -4143,6 +4340,48 @@ function getEquippedWeaponName(plr)
 	local w = GAME_HOOKS.weaponConfigs.List and GAME_HOOKS.weaponConfigs.List[id]
 	return (w and w.Name) or id
 end
+
+-- ROB RUNNER outfits are custom MeshParts inside the character:
+-- Body1 / Body2 / AttachmentPart / Handle / HeadGuard. Highlight(Adornee = char)
+-- covers all of them; these helpers make ESP bounds and carried-item tags aware too.
+local WARDROBE_PARTS = { Body1 = true, Body2 = true, AttachmentPart = true, Handle = true, HeadGuard = true }
+local GEAR_EXCLUDE = { HumanoidRootPart = true, Gun = true, Mag = true, Stock = true, Holster = true, Status = true }
+local CARGO_LABELS = {
+	Box = "CARGO BOX", SmallSafe = "SMALL SAFE", BigSafe = "BIG SAFE", Premium = "PREMIUM CARGO",
+	["Cargo Box"] = "CARGO BOX", ["Small Safe"] = "SMALL SAFE", ["Big Safe"] = "BIG SAFE",
+}
+local CARGO_COLORS = {
+	["CARGO BOX"] = Color3.fromRGB(95, 225, 255),
+	["SMALL SAFE"] = Color3.fromRGB(190, 130, 255),
+	["BIG SAFE"] = Color3.fromRGB(255, 190, 80),
+	["PREMIUM CARGO"] = Color3.fromRGB(255, 215, 100),
+}
+
+function getWardrobeParts(char)
+	local out = {}
+	if not char then return out end
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") and (WARDROBE_PARTS[d.Name] or (d.Parent and d.Parent:IsA("Accessory"))) and d.Transparency < 0.95 then
+			table.insert(out, d)
+		end
+	end
+	return out
+end
+STATE.getWardrobeParts = getWardrobeParts
+
+function getCarriedLabel(char)
+	if not char then return nil end
+	local cargo = char:GetAttribute("Cargo")
+	if type(cargo) == "string" and cargo ~= "" then
+		return CARGO_LABELS[cargo] or string.upper(cargo)
+	end
+	local carrying = char:GetAttribute("Carrying")
+	if type(carrying) == "string" and carrying ~= "" then
+		return CARGO_LABELS[carrying] or string.upper(carrying)
+	end
+	return nil
+end
+STATE.getCarriedLabel = getCarriedLabel
 
 function netInvoke(name, ...)
 	if not GAME_HOOKS.actionRemote then return nil end
@@ -4589,6 +4828,64 @@ registerFeature("Semi to Full Auto", {
 		pcall(STATE.mouse1pressSafe)
 		semiSpamPressed = true
 		semiSpamReleaseAt = now + math.min(0.025, interval * 0.4)
+	end,
+})
+
+-- Instant Reload (built-in instant gun swap + auto-detected shoot mid-reload for every gun type)
+local instantSwapLast = nil
+local instantSpamNext = 0
+local instantSpamReleaseAt = 0
+local instantSpamPressed = false
+registerFeature("Instant Reload", {
+	name = "Instant Reload", section = combatLeft, icon = ICON.reload,
+	mode = "Toggle",
+	apply = function(on)
+		if on then
+			applyWeaponMods()
+			STATE.clearReloadLock(true)
+		else
+			if instantSpamPressed then pcall(STATE.mouse1releaseSafe); instantSpamPressed = false end
+			instantSpamReleaseAt = 0
+			applyWeaponMods()
+		end
+	end,
+	tick = function(dt, f)
+		if not f.active then return end
+		local ctrl = getReloadController()
+		if ctrl then
+			local lock = debug.getupvalue(ctrl.step, ctrl.lockIdx)
+			local reloading = ctrl.store and type(ctrl.store.Get) == "function" and ctrl.store.Get("Reloading") or nil
+			if (type(lock) == "number" and lock > 0) or reloading then
+				STATE.clearReloadLock()
+			end
+			-- instant gun swap: any slot change immediately cancels reload/cooldown
+			local slot = ctrl.store and type(ctrl.store.Get) == "function" and ctrl.store.Get("EquippedSlot") or nil
+			if slot ~= instantSwapLast then
+				instantSwapLast = slot
+				STATE.clearReloadLock(true)
+			end
+		end
+		-- auto-detect gun/fire type and keep firing mid-reload (semi/spam handled if Semi to Full Auto is off)
+		local semiFeat = FEATURES["Semi to Full Auto"]
+		if semiFeat and semiFeat.active then return end
+		if equippedIsFullAuto() then
+			if instantSpamPressed then pcall(STATE.mouse1releaseSafe); instantSpamPressed = false end
+			instantSpamReleaseAt = 0
+			return
+		end
+		local now = os.clock()
+		if instantSpamReleaseAt > 0 and now >= instantSpamReleaseAt then
+			pcall(STATE.mouse1releaseSafe); instantSpamPressed = false; instantSpamReleaseAt = 0
+		end
+		if STATE.syntheticMouse1 then return end
+		if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
+		local fire = GAME_HOOKS.getWeaponFireInfo()
+		local interval = math.max(0.03, fire.interval * (fire.semi and 1 or 0.8))
+		if now < instantSpamNext then return end
+		instantSpamNext = now + interval
+		pcall(STATE.mouse1pressSafe)
+		instantSpamPressed = true
+		instantSpamReleaseAt = now + math.min(0.025, interval * 0.4)
 	end,
 })
 
@@ -5244,11 +5541,29 @@ function updateEsp()
 				local botVp, inBot = c:WorldToViewportPoint(feetP)
 				if inTop and inBot and topVp.Z > 0 and botVp.Z > 0 then
 					idx += 1
-					local h = math.clamp(botVp.Y - topVp.Y, 26, 620)
-					local w = math.clamp(h * 0.44, 14, 280)
-					local cx = (topVp.X + botVp.X) * 0.5
+					-- Wardrobe-aware bounds: include custom outfit MeshParts (Body1/Body2/
+					-- AttachmentPart/Handle/HeadGuard) so boxes fit what the player wears.
+					local minX, minY = math.min(topVp.X, botVp.X) - 12, math.min(topVp.Y, botVp.Y) - 8
+					local maxX, maxY = math.max(topVp.X, botVp.X) + 12, math.max(topVp.Y, botVp.Y) + 8
+					for _, part in ipairs(t.char:GetDescendants()) do
+						if part:IsA("BasePart") and part.Transparency < 0.95 and not GEAR_EXCLUDE[part.Name] then
+							local vp, onScreen = c:WorldToViewportPoint(part.Position)
+							if onScreen and vp.Z > 0 then
+								local partDist = math.max(1, (c.CFrame.Position - part.Position).Magnitude)
+								local pad = math.clamp(part.Size.Magnitude * 100 / partDist, 1, 22)
+								if vp.X - pad < minX then minX = vp.X - pad end
+								if vp.X + pad > maxX then maxX = vp.X + pad end
+								if vp.Y - pad < minY then minY = vp.Y - pad end
+								if vp.Y + pad > maxY then maxY = vp.Y + pad end
+							end
+						end
+					end
+					local h = math.clamp(maxY - minY, 26, 620)
+					local w = math.clamp(maxX - minX, 14, 280)
+					local cx = (minX + maxX) * 0.5
+					local cy = (minY + maxY) * 0.5
 					local x0, x1 = cx - w * 0.5, cx + w * 0.5
-					local y0, y1 = topVp.Y, botVp.Y
+					local y0, y1 = cy - h * 0.5, cy + h * 0.5
 					local hpRatio = math.clamp(t.hum.Health / math.max(1, t.hum.MaxHealth), 0, 1)
 					local maxDist = math.max(1, (c.CFrame.Position - headP).Magnitude)
 					local hpCol = Color3.fromRGB(255, 80, 90):Lerp(Color3.fromRGB(90, 255, 150), hpRatio)
@@ -5356,6 +5671,18 @@ function updateEsp()
 							})
 							used[k] = true
 						end
+					end
+
+					-- CARRIED LOOT (cargo box / small safe / big safe in hands)
+					local carried = OPTS.espCarried ~= false and getCarriedLabel(t.char) or nil
+					if carried then
+						local kc = key .. "carried"
+						setDraw(getDraw("ESP", kc, "Text"), {
+							Text = "[" .. carried .. "]", Position = Vector2.new(cx, y0 - 40),
+							Color = CARGO_COLORS[carried] or Color3.fromRGB(255, 200, 100),
+							Size = 10, Font = font, Outline = true, Center = true, Transparency = 0,
+						})
+						used[kc] = true
 					end
 
 					-- DISTANCE (below box)
@@ -5560,10 +5887,16 @@ local chamsTintHues = {
 	Magenta = 0.88, Crimson = 0.99, Amber = 0.11, Ice = 0.57,
 }
 
--- Shared chams palette/tint/speed for player, self and gun chams
-local function computeChamColors(t, i, ratio)
+-- Shared chams palette/tint/speed/visible-hidden colors for player, self and gun chams
+local function computeChamColors(t, i, ratio, visible)
 	local fn = chamsPalette[OPTS.chamsStyle or "Galaxy"] or chamsPalette.Galaxy
 	local fill, outline = fn(t, i, ratio)
+	if OPTS.chamsVisibilityColors then
+		local fCol = visible and (OPTS.chamsFillVisible or fill) or (OPTS.chamsFillHidden or fill)
+		local oCol = visible and (OPTS.chamsOutlineVisible or outline) or (OPTS.chamsOutlineHidden or outline)
+		fill = fill:Lerp(fCol, 0.8)
+		outline = outline:Lerp(oCol, 0.8)
+	end
 	local tintHue = chamsTintHues[OPTS.chamsTint or "Auto"]
 	if tintHue then
 		fill = fill:Lerp(Color3.fromHSV(tintHue, 0.9, 0.45), 0.7)
@@ -5586,16 +5919,23 @@ function updateChams()
 				if hl then pcall(function() hl:Destroy() end) end
 				hl = Instance.new("Highlight")
 				hl.Name = "SoyHubChams"
+				-- Highlight(Adornee = char) covers every descendant BasePart, including
+				-- ROB RUNNER's custom wardrobe/outfit MeshParts (Body1, Body2,
+				-- AttachmentPart, Handle accessories) and carried gear.
 				hl.Adornee = target.char
+				hl.Enabled = true
 				hl.FillTransparency = OPTS.chamsTransparency or 0.5
 				hl.OutlineTransparency = 0.05
 				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 				hl.Parent = target.char
+				STATE.wardrobeAwareCounts = STATE.wardrobeAwareCounts or {}
+				STATE.wardrobeAwareCounts[target.player.UserId] = #getWardrobeParts(target.char)
 				chamsHighlights[target.player.UserId] = hl
 				table.insert(STATE.featureDrawings, hl)
 			end
 			local ratio = math.clamp(target.hum.Health / math.max(1, target.hum.MaxHealth), 0, 1)
-			local fill, outline = computeChamColors(t, i, ratio)
+			local vis = isTargetVisible(target, target.head or target.root)
+			local fill, outline = computeChamColors(t, i, ratio, vis)
 			pcall(function()
 				hl.FillColor = fill
 				hl.OutlineColor = outline
@@ -5630,7 +5970,7 @@ function updateSelfChams()
 		selfChamHL.Parent = char
 		table.insert(STATE.featureDrawings, selfChamHL)
 	end
-	local fill, outline = computeChamColors(os.clock() * (OPTS.chamsSpeed or 1), 0, 1)
+	local fill, outline = computeChamColors(os.clock() * (OPTS.chamsSpeed or 1), 0, 1, true)
 	pcall(function()
 		selfChamHL.FillColor = fill
 		selfChamHL.OutlineColor = outline
@@ -5667,7 +6007,7 @@ function updateGunChams()
 		gunChamHL.Parent = adornee
 		table.insert(STATE.featureDrawings, gunChamHL)
 	end
-	local fill, outline = computeChamColors(os.clock() * (OPTS.chamsSpeed or 1), 1, 1)
+	local fill, outline = computeChamColors(os.clock() * (OPTS.chamsSpeed or 1), 1, 1, true)
 	pcall(function()
 		gunChamHL.FillColor = fill
 		gunChamHL.OutlineColor = outline
@@ -5742,18 +6082,132 @@ visualLeft:Dropdown({
 	Callback = function(v) OPTS.espSkeletonStyle = v end,
 }, "EspSkeletonStyle")
 visualLeft:Toggle({ Name = "Weapon", Default = OPTS.espWeapon, Callback = function(v) OPTS.espWeapon = v end }, "EspWeapon")
+visualLeft:Toggle({ Name = "Carried Loot", Default = OPTS.espCarried, Callback = function(v) OPTS.espCarried = v end }, "EspCarried")
 visualLeft:Toggle({ Name = "Health Bar", Default = OPTS.espHealthBar, Callback = function(v) OPTS.espHealthBar = v end }, "EspHealthBar")
 visualLeft:Toggle({ Name = "Distance", Default = OPTS.espDistance, Callback = function(v) OPTS.espDistance = v end }, "EspDistance")
 visualLeft:Toggle({ Name = "Tracers", Default = OPTS.espTracers, Callback = function(v) OPTS.espTracers = v end }, "EspTracers")
 visualLeft:Toggle({ Name = "Head Dot", Default = OPTS.espHeadDot, Callback = function(v) OPTS.espHeadDot = v end }, "EspHeadDot")
 visualLeft:Toggle({ Name = "Off-Screen Arrows", Default = OPTS.espOffscreen, Callback = function(v) OPTS.espOffscreen = v end }, "EspOffscreen")
--- ESP colors moved to Colors tab (paintbrush icon)
+-- Visible / hidden ESP + Chams color presets (no need to leave the Visual tab)
+makeHeader(visualLeft, "visible / hidden colors")
+makeHint(visualLeft, "color presets", "Pick a full preset or set each option below. Red / Blue = red when visible, blue when hidden.")
+visualLeft:Dropdown({
+	Name = "Color Preset", Search = false, Multi = false, Required = true,
+	Options = STATE.visualPresetList, Default = 1,
+	Callback = function(v) STATE.applyVisualPreset(v) end,
+}, "VisualColorPreset")
+local function addColorDropdown(section, label, optKey)
+	section:Dropdown({
+		Name = label, Search = false, Multi = false, Required = true,
+		Options = STATE.visualSwatchNames, Default = 1,
+		Callback = function(v)
+			if v == "Preset" or v == nil then return end
+			local col = STATE.visualSwatches[v]
+			if col then
+				OPTS[optKey] = col
+				if optKey:find("chams", 1, true) then OPTS.chamsVisibilityColors = true end
+				pcall(function() if clearEsp then clearEsp() end end)
+			end
+		end,
+	}, "Color_" .. optKey)
+end
+for i = 1, 12 do
+	local lbl, key = STATE.visualColorOptions[i][1], STATE.visualColorOptions[i][2]
+	addColorDropdown(visualLeft, lbl, key)
+end
 
 visualLeft:Slider({
 	Name = "ESP Range", Default = OPTS.espMaxDist, Minimum = 100, Maximum = 20000,
 	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
 	Callback = function(v) OPTS.espMaxDist = v end,
 }, "EspMaxDist")
+
+-- Drillable safes around the map (Apartment 1, Apartment 2, Aurum Jewelers, plus
+-- Pharmacy / Quick Guns safes). Cached and refreshed so spawned SafeDrill parts appear.
+local safeCache, safeCacheAt = {}, 0
+local lootChamHighlights = {}
+local function getDrillableSafes()
+	local now = os.clock()
+	if now - safeCacheAt < 2 and #safeCache > 0 then return safeCache end
+	safeCacheAt = now
+	local out, seen = {}, {}
+	local city = Workspace:FindFirstChild("Map")
+		and Workspace.Map:FindFirstChild("Island")
+		and Workspace.Map.Island:FindFirstChild("CitySites")
+	if city then
+		for _, d in ipairs(city:GetDescendants()) do
+			if d:IsA("BasePart") or d:IsA("Model") then
+				local n = d.Name
+				local label
+				if n == "Loot_BigSafe" then label = "BIG SAFE (DRILL)"
+				elseif n == "Loot_Safe" then label = "SAFE (DRILL)"
+				elseif n == "SafeDoor" or n == "SafeDoorModel" or n == "SafeDrill" then label = "SAFE DRILL"
+				elseif n:lower():find("safe") or n:lower():find("drill") then label = "DRILLABLE SAFE" end
+				if label and not seen[d] then
+					local p = d:IsA("BasePart") and d or d:FindFirstChildOfClass("BasePart")
+					if not p and d:IsA("Model") then
+						for _, x in ipairs(d:GetDescendants()) do if x:IsA("BasePart") then p = x break end end
+					end
+					if p then
+						seen[d] = true
+						table.insert(out, { model = d, part = p, label = label })
+					end
+				end
+			end
+		end
+	end
+	safeCache = out
+	return out
+end
+
+local function updateLootChams(safes, drawUsed)
+	local c = getCamera()
+	local want = OPTS.lootChams and (FEATURES["Loot ESP"] and FEATURES["Loot ESP"].active)
+	local live = {}
+	for _, s in ipairs(safes) do
+		local px = s.part.Position
+		local vp, inFront = c and c:WorldToViewportPoint(px) or nil, false
+		if c then vp, inFront = c:WorldToViewportPoint(px) end
+		if inFront and vp.Z > 0 then
+			local k = "safec_" .. tostring(s.part:GetFullName())
+			drawUsed[k] = true
+			local vis = isTargetVisible({ char = nil }, s.part)
+			local col = vis and (OPTS.lootChamColorVisible or OPTS.lootTextColor) or (OPTS.lootChamColorHidden or OPTS.lootTextColor)
+			setDraw(getDraw("LOOT", k, "Text"), {
+				Text = "[" .. s.label .. "]", Position = Vector2.new(vp.X, vp.Y - 24),
+				Color = col, Size = 10, Font = getVisualFont(appearance.espFont),
+				Outline = true, Center = true, Transparency = 0,
+			})
+			if want then
+				live[k] = true
+				local hl = lootChamHighlights[k]
+				if not hl or hl.Parent ~= s.model then
+					if hl then pcall(function() hl:Destroy() end) end
+					hl = Instance.new("Highlight")
+					hl.Name = "SoyHubSafeChams"
+					hl.Adornee = s.model
+					hl.FillTransparency = OPTS.lootChamTransparency or 0.45
+					hl.OutlineTransparency = 0.05
+					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					hl.Parent = s.model
+					lootChamHighlights[k] = hl
+					table.insert(STATE.featureDrawings, hl)
+				end
+				pcall(function()
+					hl.FillColor = col
+					hl.OutlineColor = col:Lerp(Color3.new(1,1,1), 0.35)
+					hl.FillTransparency = OPTS.lootChamTransparency or 0.45
+				end)
+			end
+		end
+	end
+	for k, hl in pairs(lootChamHighlights) do
+		if not live[k] then
+			pcall(function() hl:Destroy() end)
+			lootChamHighlights[k] = nil
+		end
+	end
+end
 
 registerFeature("Item & Loot ESP", {
 	name = "Loot ESP", section = visualLeft, icon = ICON.loot,
@@ -5787,11 +6241,16 @@ registerFeature("Item & Loot ESP", {
 				end
 			end
 		end
+		updateLootChams(getDrillableSafes(), used)
 		for k, d2 in pairs(drawPool()["LOOT"] or {}) do
 			if not used[k] then pcall(function() d2.Visible = false end) end
 		end
 	end,
 })
+visualLeft:Toggle({
+	Name = "Safe / Loot Chams", Default = OPTS.lootChams,
+	Callback = function(v) OPTS.lootChams = v end,
+}, "LootChams")
 
 registerFeature("Custom Crosshair & Hit Marker", {
 	name = "Crosshair", section = visualLeft, icon = ICON.aim,
@@ -5803,6 +6262,7 @@ registerFeature("Custom Crosshair & Hit Marker", {
 })
 
 makeHeader(visualRight, "chams & styles")
+makeHint(visualRight, "chams", "Full-character coverage: custom outfits, Body1/Body2 clothes, accessories & carried gear.")
 
 registerFeature("Chams", {
 	name = "Chams", section = visualRight, icon = ICON.chams,
@@ -5832,6 +6292,12 @@ visualRight:Slider({
 	DisplayMethod = "Value", Precision = 1, Suffix = "x",
 	Callback = function(v) OPTS.chamsSpeed = v end,
 }, "ChamsSpeed")
+
+makeHeader(visualRight, "chams visible / hidden colors")
+for i = 13, 18 do
+	local lbl, key = STATE.visualColorOptions[i][1], STATE.visualColorOptions[i][2]
+	addColorDropdown(visualRight, lbl, key)
+end
 
 registerFeature("Self Chams", {
 	name = "Self Chams", section = visualRight, icon = ICON.chams,
