@@ -25,6 +25,7 @@ end
 local function cleanupOld()
 	if STATE._cleaning then return end
 	STATE._cleaning = true
+	if STATE.restoreWeaponMods then pcall(STATE.restoreWeaponMods) end
 	if STATE.restoreAllFeatures then pcall(STATE.restoreAllFeatures) end
 	local oldWindow = STATE.window
 	STATE.window = nil
@@ -39,6 +40,7 @@ local function cleanupOld()
 	if STATE.logoLoop then pcall(function() STATE.logoLoop:Disconnect() end); STATE.logoLoop = nil end
 	if STATE.tabConns then for _, c in ipairs(STATE.tabConns) do pcall(function() c:Disconnect() end) end end
 	if STATE.dragConns then for _, c in ipairs(STATE.dragConns) do pcall(function() c:Disconnect() end) end end
+	if STATE.switchConns then for _, c in ipairs(STATE.switchConns) do pcall(function() c:Disconnect() end) end end
 	if STATE.customControls then for _, c in ipairs(STATE.customControls) do pcall(function() c:Destroy() end) end end
 	local gui = getMaclibScreenGui() or getgenv().__SoyHubGui
 	if gui then
@@ -68,6 +70,7 @@ local function cleanupOld()
 	STATE.ambientLoop = nil
 	STATE.tabConns = nil
 	STATE.dragConns = nil
+	STATE.switchConns = {}
 	STATE.customControls = nil
 	for _, k in ipairs({ "styleEditor", "openEditor", "editor", "editorUndo", "editorRedo", "takeSnapshot", "modeGui" }) do
 		STATE[k] = nil
@@ -595,6 +598,16 @@ local OPTS = {}
 local themeDropdown, settingsLeft, settingsRight, pushUndo, undoLast, snapshotAppearance, applyUIPreset, shouldSilentFire, noBindSections -- shared forward decls
 noBindSections = {}
 
+-- Maclib's Dropdown:UpdateSelection() re-fires the dropdown Callback. Guard against
+-- recursion when we sync the Theme dropdown's selection from our own code.
+local themeCallbackBusy = false
+local function syncThemeDropdown(selection)
+	if not themeDropdown then return end
+	themeCallbackBusy = true
+	pcall(function() themeDropdown:UpdateSelection(selection) end)
+	themeCallbackBusy = false
+end
+
 STATE.featureOpts = OPTS
 local themeDropdown
 
@@ -771,17 +784,18 @@ local function setupTabIcon(tab, labelText)
 	return wrap, icon
 end
 
-local function fitTextSize(obj, maxSize, minSize, availW)
+local function fitTextSize(obj, maxSize, minSize, availW, pad)
 	if not obj then return end
 	local txt = tostring(obj.Text or "")
 	if txt == "" then return end
 	local w = availW or (obj.AbsoluteSize.X > 20 and obj.AbsoluteSize.X or (obj.Size.X.Offset > 20 and obj.Size.X.Offset or 240))
+	local rightPad = pad or 4
 	local size = maxSize
 	while size > minSize do
 		local ok, sz = pcall(function()
 			return TextService:GetTextSize(txt, size, obj.Font, Vector2.new(2000, 80))
 		end)
-		if ok and sz and sz.X <= w - 4 then break end
+		if ok and sz and sz.X <= w - rightPad then break end
 		size -= 1
 	end
 	setIfChanged(obj, "TextSize", size)
@@ -858,6 +872,40 @@ local function refreshTabHighlight()
 	end
 end
 
+-- Maclib owns toggle head Position (tweened between UDim2.fromScale(0.5,0.5) and (1,0.5)).
+-- Never write Position on TogglerHead here; use Maclib's ImageTransparency as the
+-- authoritative on/off signal so switch colors and head always agree.
+STATE.switchConns = STATE.switchConns or {}
+local function paintSwitch(sw)
+	if not sw or not sw:IsA("ImageButton") then return end
+	local on = (tonumber(sw.ImageTransparency) or 0.5) < 0.25
+	setIfChanged(sw, "BackgroundColor3", on and appearance.accent:Lerp(appearance.input, 0.72) or appearance.input)
+	setIfChanged(sw, "BackgroundTransparency", 0)
+	local st = sw:FindFirstChildOfClass("UIStroke")
+	if not st then
+		st = Instance.new("UIStroke")
+		st.Name = "SoyHubSwitchStroke"
+		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		st.Thickness = 1
+		st.Parent = sw
+	end
+	setIfChanged(st, "Color", on and appearance.accent or appearance.dim)
+	setIfChanged(st, "Transparency", on and 0.1 or 0.45)
+	local head = sw:FindFirstChild("TogglerHead")
+	if head then
+		setIfChanged(head, "BackgroundColor3", on and appearance.accent or appearance.dim:Lerp(appearance.input, 0.35))
+		setIfChanged(head, "BackgroundTransparency", 0)
+	end
+	if not sw:GetAttribute("SoyHubSwitchWatcher") then
+		sw:SetAttribute("SoyHubSwitchWatcher", true)
+		local conn = sw:GetPropertyChangedSignal("ImageTransparency"):Connect(function()
+			if STATE.styleBusy then return end
+			paintSwitch(sw)
+		end)
+		table.insert(STATE.switchConns, conn)
+	end
+end
+
 local function styleObject(obj, base)
 	appearance.accent = appearance.accent or Color3.fromRGB(92,255,138)
 	appearance.sidebar = appearance.sidebar or Color3.fromRGB(8,14,11)
@@ -885,20 +933,7 @@ local function styleObject(obj, base)
 		end
 		setIfChanged(obj, "Image", "")
 		setIfChanged(obj, "Size", UDim2.fromOffset(28, 18))
-		local head = obj:FindFirstChild("TogglerHead")
-		local on = head and head.Position.X.Scale > 0.75
-		setIfChanged(obj, "BackgroundColor3", on and appearance.accent:Lerp(appearance.input, 0.72) or appearance.input)
-		setIfChanged(obj, "BackgroundTransparency", 0)
-		local st = obj:FindFirstChildOfClass("UIStroke")
-		if not st then
-			st = Instance.new("UIStroke")
-			st.Name = "SoyHubSwitchStroke"
-			st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-			st.Thickness = 1
-			st.Parent = obj
-		end
-		setIfChanged(st, "Color", on and appearance.accent or appearance.dim)
-		setIfChanged(st, "Transparency", on and 0.1 or 0.45)
+		paintSwitch(obj)
 		return
 	end
 	if obj:IsA("ImageLabel") and obj.Name == "TogglerHead" then
@@ -907,9 +942,7 @@ local function styleObject(obj, base)
 		end
 		setIfChanged(obj, "Image", "")
 		setIfChanged(obj, "Size", UDim2.fromOffset(10, 10))
-		local on = obj.Position.X.Scale > 0.75
-		setIfChanged(obj, "BackgroundColor3", on and appearance.accent or appearance.dim:Lerp(appearance.input, 0.35))
-		setIfChanged(obj, "BackgroundTransparency", 0)
+		paintSwitch(obj.Parent)
 		return
 	end
 
@@ -1316,7 +1349,7 @@ local function normalizeElementLayout(base)
 			end
 		elseif d:IsA("ImageLabel") and d.Name == "DropdownImage" then
 			setIfChanged(d, "AnchorPoint", Vector2.new(1, 0))
-			setIfChanged(d, "Position", UDim2.new(1, -8, 0, 12))
+			setIfChanged(d, "Position", UDim2.new(1, -6, 0, 12))
 			setIfChanged(d, "Size", UDim2.fromOffset(14, 14))
 			setIfChanged(d, "ImageColor3", lightGreen())
 		elseif d:IsA("TextButton") and d.Name == "Interact" and d.Parent and d.Parent.Name == "Dropdown" then
@@ -1327,11 +1360,11 @@ local function normalizeElementLayout(base)
 			if d.Name == "DropdownName" then
 				setIfChanged(d, "AnchorPoint", Vector2.new(0, 0))
 				setIfChanged(d, "Position", UDim2.new(0, 10, 0, 0))
-				-- fixed header-row height so it never stretches when Maclib expands the dropdown
-				setIfChanged(d, "Size", UDim2.new(1, -34, 0, 38))
+				-- leave a clear gap before the 3x3 grid dropdown icon (no overlap/squish)
+				setIfChanged(d, "Size", UDim2.new(1, -46, 0, 38))
 				setIfChanged(d, "TextWrapped", false)
-				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
-				fitTextSize(d, 11, 9)
+				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.AtEnd) end)
+				fitTextSize(d, 11, 8, nil, 10)
 			elseif d.Name == "SliderName" then
 				setIfChanged(d, "TextWrapped", false)
 				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
@@ -2397,7 +2430,7 @@ undoLast = function()
 	for k in pairs(appearance) do appearance[k] = nil end
 	for k, v in pairs(e.snap) do appearance[k] = v end
 	themeOrder = e.themeOrder or themeOrder
-	if themeDropdown then pcall(function() themeDropdown:UpdateSelection(appearance.theme) end) end
+	syncThemeDropdown(appearance.theme)
 	if STATE.applyUIPreset then STATE.applyUIPreset(appearance.uiPreset or "SoyHub Default", true) end
 	buildBackground(appearance.background or "None")
 	buildAmbient()
@@ -2591,32 +2624,37 @@ themeDropdown = menuLeft:Dropdown({
 	Options = themeOrder,
 	Default = 1,
 	Callback = function(value)
-		pushUndo("theme: " .. value)
-		if value == "Neverlose" or value == "Gamesense" then
-			applyUIPreset(value, false)
+		if themeCallbackBusy then return end
+		themeCallbackBusy = true
+		pcall(function()
+			pushUndo("theme: " .. value)
+			if value == "Neverlose" or value == "Gamesense" then
+				applyUIPreset(value, false)
+				moveThemeToTop(value)
+				themeDropdown:ClearOptions()
+				themeDropdown:InsertOptions(themeOrder)
+				syncThemeDropdown(value)
+				return
+			end
+			appearance.theme = value
+			appearance.uiPreset = "SoyHub Default"
+			local preset = themes[value]
+			if preset then
+				for k, v in pairs(preset) do appearance[k] = v end
+			end
+			appearance.corner = "sharp"
+			appearance.cornerRadius = 0
+			appearance.uiFont = "Code"
+			appearance.headerFont = "Code"
 			moveThemeToTop(value)
 			themeDropdown:ClearOptions()
 			themeDropdown:InsertOptions(themeOrder)
-			themeDropdown:UpdateSelection(value)
-			return
-		end
-		appearance.theme = value
-		appearance.uiPreset = "SoyHub Default"
-		local preset = themes[value]
-		if preset then
-			for k, v in pairs(preset) do appearance[k] = v end
-		end
-		appearance.corner = "sharp"
-		appearance.cornerRadius = 0
-		appearance.uiFont = "Code"
-		appearance.headerFont = "Code"
-		moveThemeToTop(value)
-		themeDropdown:ClearOptions()
-		themeDropdown:InsertOptions(themeOrder)
-		themeDropdown:UpdateSelection(value)
-		applyAppearance()
-		buildBackground(appearance.background)
-		buildAmbient()
+			syncThemeDropdown(value)
+			applyAppearance()
+			buildBackground(appearance.background)
+			buildAmbient()
+		end)
+		themeCallbackBusy = false
 	end,
 }, "ColorTheme")
 
@@ -2837,7 +2875,7 @@ local function loadSlot(name)
 		end
 	end
 	if STATE.applyUIPreset then STATE.applyUIPreset(appearance.uiPreset or "SoyHub Default", true) end
-	if themeDropdown then pcall(function() themeDropdown:UpdateSelection(appearance.theme) end) end
+	syncThemeDropdown(appearance.theme)
 	buildBackground(appearance.background or "None")
 	buildAmbient()
 	Window:Notify({ Title = "SOYHUB", Description = "loaded slot: " .. name, Lifetime = 2 })
@@ -3264,9 +3302,7 @@ function refreshFeatureDisplay(f)
 		if f.toggleObj then f.toggleObj:UpdateName(formatFeatureName(f)) end
 	end)
 	if f.frame then
-		local sw = f.frame:FindFirstChild("Toggle")
-		local head = sw and sw:FindFirstChild("TogglerHead")
-		if head then setIfChanged(head, "Position", UDim2.fromOffset(f.active and 18 or 9, 9)) end
+		-- Maclib's own tween owns TogglerHead.Position; don't fight it here.
 		local badge = f.frame:FindFirstChild("SoyHubBindBadge")
 		if badge then
 			badge.Text = formatBadge(f)
@@ -3732,6 +3768,7 @@ OPTS = {
 	killAura = false,
 	killAuraRadius = 18,
 	triggerDelay = 45,
+	rapidFireMult = 2.0,
 	triggerMode = "Hold",
 	speedValue = 32,
 	cframeSpeed = false,
@@ -3996,9 +4033,78 @@ function getWeaponFireInfo()
 		end
 	end)
 	if interval < 0.08 then interval = 0.08 end
+	local rf = FEATURES and FEATURES["Rapid Fire"]
+	if rf and rf.active then
+		local mult = math.clamp(tonumber(OPTS.rapidFireMult) or 2, 1, 5)
+		interval = math.max(0.025, interval / mult)
+	end
 	return { mode = tostring(w.Mode or "Auto"), class = tostring(w.Class or ""), semi = semi, interval = interval }
 end
 GAME_HOOKS.getWeaponFireInfo = getWeaponFireInfo
+
+-- Client-side fire mods: Semi to Full Auto (mode patch + spam) and Rapid Fire (interval patch).
+-- All originals are remembered and restored on disable / cleanup / reload.
+STATE.origWeaponModes = STATE.origWeaponModes or {}
+STATE.origStatIntervals = STATE.origStatIntervals or {}
+
+STATE.restoreWeaponMods = function()
+	for id, mode in pairs(STATE.origWeaponModes or {}) do
+		pcall(function()
+			local list = GAME_HOOKS.weaponConfigs and GAME_HOOKS.weaponConfigs.List
+			if list and list[id] then list[id].Mode = mode end
+		end)
+	end
+	table.clear(STATE.origWeaponModes or {})
+	for stat, fi in pairs(STATE.origStatIntervals or {}) do
+		pcall(function() stat.FireInterval = fi end)
+	end
+	table.clear(STATE.origStatIntervals or {})
+end
+
+local function applyWeaponMods()
+	local semiFeat = FEATURES and FEATURES["Semi to Full Auto"]
+	local rapidFeat = FEATURES and FEATURES["Rapid Fire"]
+	local semiOn = semiFeat and semiFeat.active or false
+	local rapidOn = rapidFeat and rapidFeat.active or false
+	local mult = rapidOn and math.clamp(tonumber(OPTS.rapidFireMult) or 2, 1, 5) or 1
+
+	-- Make semi-auto guns (snipers, shotguns, pistols) hold-to-fire like full auto
+	pcall(function()
+		local list = GAME_HOOKS.weaponConfigs and GAME_HOOKS.weaponConfigs.List
+		if list then
+			for id, w in pairs(list) do
+				if type(w) == "table" then
+					if STATE.origWeaponModes[id] == nil then STATE.origWeaponModes[id] = w.Mode end
+					local want = semiOn and "Auto" or STATE.origWeaponModes[id]
+					if w.Mode ~= want then w.Mode = want end
+				end
+			end
+		end
+	end)
+
+	-- Patch the game's cached WeaponStats FireInterval so its own fire loop obeys Rapid Fire
+	pcall(function()
+		local shared = ReplicatedStorage:FindFirstChild("Shared")
+		local combat = shared and shared:FindFirstChild("Combat")
+		local mod = combat and combat:FindFirstChild("WeaponStats") and require(combat.WeaponStats)
+		if type(mod) ~= "table" or type(mod.Compute) ~= "function" then return end
+		local cache = debug.getupvalue(mod.Compute, 4)
+		if type(cache) ~= "table" then return end
+		for _, stat in pairs(cache) do
+			if type(stat) == "table" and type(stat.FireInterval) == "number" then
+				if STATE.origStatIntervals[stat] == nil then STATE.origStatIntervals[stat] = stat.FireInterval end
+				local want = math.max(0.02, STATE.origStatIntervals[stat] / mult)
+				if math.abs(stat.FireInterval - want) > 1e-5 then stat.FireInterval = want end
+			end
+		end
+	end)
+end
+GAME_HOOKS.applyWeaponMods = applyWeaponMods
+
+registerCleanup(RunService.RenderStepped:Connect(function()
+	if activePanic then return end
+	applyWeaponMods()
+end))
 
 function getEquippedWeaponName(plr)
 	local c = plr and plr.Character
@@ -4347,7 +4453,11 @@ registerFeature("Triggerbot", {
 			updateWeaponFire(false, fire)
 			return
 		end
-		if now - lastTrigger < OPTS.triggerDelay then return end
+		local trigDelay = OPTS.triggerDelay or 45
+		if FEATURES["Rapid Fire"] and FEATURES["Rapid Fire"].active then
+			trigDelay = math.min(trigDelay, math.max(20, fire.interval * 1000))
+		end
+		if now - lastTrigger < trigDelay then return end
 		lastTrigger = now
 		updateWeaponFire(true, fire)
 	end,
@@ -4369,6 +4479,9 @@ registerFeature("Auto Shoot", {
 		local fire = GAME_HOOKS.getWeaponFireInfo()
 		local delay = OPTS.autoShootDelay or 120
 		if fire.semi then delay = math.max(delay, fire.interval * 1000 + 40) end
+		if FEATURES["Rapid Fire"] and FEATURES["Rapid Fire"].active then
+			delay = math.max(25, fire.interval * 1000)
+		end
 		if now - (OPTS.lastAutoShoot or 0) < delay then return end
 		local best = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius * 0.35)
 		if best and not STATE.silentFireActive then
@@ -4391,6 +4504,9 @@ registerCleanup(RunService.RenderStepped:Connect(function()
 	local fire = GAME_HOOKS.getWeaponFireInfo()
 	local nowMs = os.clock() * 1000
 	local gate = fire.semi and (fire.interval * 1000 + 40) or (OPTS.triggerDelay or 45)
+	if FEATURES["Rapid Fire"] and FEATURES["Rapid Fire"].active then
+		gate = math.min(gate, math.max(25, fire.interval * 1000))
+	end
 	if nowMs - (STATE.silentFireLast or 0) < gate then return end
 	STATE.silentFireLast = nowMs
 	updateWeaponFire(true, fire)
@@ -4401,6 +4517,55 @@ combatLeft:Slider({
 	DisplayMethod = "Round", Precision = 0, Suffix = " ms",
 	Callback = function(v) OPTS.autoShootDelay = v end,
 }, "AutoShootDelay")
+
+-- Fire mods: place Semi to Full Auto and Rapid Fire side by side so they can be paired.
+registerFeature("Rapid Fire", {
+	name = "Rapid Fire", section = combatLeft, icon = ICON.speed,
+	mode = "Toggle",
+	apply = function(on)
+		applyWeaponMods()
+	end,
+})
+combatLeft:Slider({
+	Name = "Rapid Fire Speed", Default = OPTS.rapidFireMult, Minimum = 1.2, Maximum = 4,
+	DisplayMethod = "Value", Precision = 1, Suffix = "x",
+	Callback = function(v) OPTS.rapidFireMult = v; applyWeaponMods() end,
+}, "RapidFireSpeed")
+
+local semiSpamNext = 0
+local semiSpamReleaseAt = 0
+local semiSpamPressed = false
+registerFeature("Semi to Full Auto", {
+	name = "Semi to Full Auto", section = combatLeft, icon = ICON.shoot,
+	mode = "Toggle",
+	apply = function(on)
+		if not on then
+			if semiSpamPressed then pcall(STATE.mouse1releaseSafe); semiSpamPressed = false end
+			semiSpamNext = 0
+			semiSpamReleaseAt = 0
+		end
+		applyWeaponMods()
+	end,
+	tick = function(dt, f)
+		if not f.active then return end
+		local now = os.clock()
+		if semiSpamReleaseAt > 0 and now >= semiSpamReleaseAt then
+			pcall(STATE.mouse1releaseSafe)
+			semiSpamPressed = false
+			semiSpamReleaseAt = 0
+		end
+		-- spam clicks only while the user is physically holding LMB
+		if STATE.syntheticMouse1 then return end
+		if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
+		local fire = GAME_HOOKS.getWeaponFireInfo()
+		local interval = math.max(0.03, fire.interval * (fire.semi and 1 or 0.8))
+		if now < semiSpamNext then return end
+		semiSpamNext = now + interval
+		pcall(STATE.mouse1pressSafe)
+		semiSpamPressed = true
+		semiSpamReleaseAt = now + math.min(0.025, interval * 0.4)
+	end,
+})
 
 registerFeature("Auto Kill", {
 	name = "Auto Kill", section = combatLeft, icon = ICON.kill,
@@ -6963,7 +7128,8 @@ ensureCustomControls()
 buildBackground(appearance.background)
 buildAmbient()
 applyAppearance()
-pcall(function() MacLib:LoadAutoLoadConfig() end)
+-- MacLib:LoadAutoLoadConfig() intentionally not called: async UpdateState calls from
+-- saved Maclib configs can flip toggles on/off on load. SoyHub loads slots explicitly.
 appearance.width = math.clamp(tonumber(appearance.width) or 660, 600, 1200)
 appearance.height = math.clamp(tonumber(appearance.height) or 620, 500, 950)
 appearance.scale = math.clamp(tonumber(appearance.scale) or 100, 85, 130)
