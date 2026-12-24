@@ -1024,9 +1024,10 @@ local function styleObject(obj, base)
 			if obj.Name == "TabSwitcherName" then
 				obj.TextWrapped = false
 				obj.AutomaticSize = Enum.AutomaticSize.None
-			elseif obj.Name == "ToggleName" or obj.Name == "ButtonInteract" then
+			elseif obj.Name == "ToggleName" or obj.Name == "ButtonInteract" or obj.Name == "DropdownName" then
 				setIfChanged(obj, "TextWrapped", false)
-				setIfChanged(obj, "TextSize", 11)
+				if obj.Name ~= "DropdownName" then setIfChanged(obj, "TextSize", 11) end
+				-- keep dropdown labels (and their selected value) clear of the 3x3 grid icon
 				pcall(function() setIfChanged(obj, "TextTruncate", Enum.TextTruncate.AtEnd) end)
 			elseif obj.Name == "LabelText" or obj.Name == "SubLabel" or obj.Name == "ParagraphBody" then
 				obj.TextWrapped = true
@@ -4713,8 +4714,9 @@ combatRight:Slider({
 	Callback = function(v) OPTS.aimMaxDist = v end,
 }, "AimDistance")
 
+combatRight:Paragraph({ Header = "target bone (aim + silent)", Body = "One shared target bone for Aimbot and Silent Aim." })
 combatRight:Dropdown({
-	Name = "Target Bone (Aim + Silent)", Search = false, Multi = false, Required = true,
+	Name = "Target Bone", Search = false, Multi = false, Required = true,
 	Options = { "Head", "Torso", "HumanoidRootPart", "Closest Part", "Random" }, Default = 1,
 	Callback = function(v) OPTS.aimBone = v end,
 }, "TargetBone")
