@@ -2892,31 +2892,28 @@ local function cfgCleanup(fn)
 	if STATE.registerCleanup then STATE.registerCleanup(fn) end
 end
 if makefolder then pcall(function() makefolder(CONFIG_DIR) end) end
-local function configPath(name) return CONFIG_DIR .. tostring(name):gsub("%W", "_") .. ".json" end
-local function listConfigSlots()
-	local out = {}
-	if listfiles then
-		pcall(function()
-			for _, f in ipairs(listfiles(CONFIG_DIR)) do
-				local n = string.match(f, "([^/\\]+)%.json$")
-				if n then table.insert(out, n) end
-			end
-		end)
-	end
-	table.sort(out)
-	if #out == 0 then out = { "empty" } end
-	return out
+-- Keep spaces and normal characters so the typed name matches the list and LOAD.
+local function configKey(name)
+	local s = tostring(name or ""):gsub("[%c/\\:*?\"<>|]", "_")
+	s = string.gsub(s, "^%s+", ""):gsub("%s+$", "")
+	return string.sub(s, 1, 60)
 end
-local slotDropdown
-local function refreshSlots()
-	local list = listConfigSlots()
-	if slotDropdown then
-		pcall(function()
-			slotDropdown:ClearOptions()
-			slotDropdown:InsertOptions(list)
-		end)
+local function configPath(name) return CONFIG_DIR .. configKey(name) .. ".json" end
+local AUTOLOAD_FILE = CONFIG_DIR .. "_autoload.txt"
+local function getAutoLoadName()
+	if not readfile then return nil end
+	local ok, txt = pcall(readfile, AUTOLOAD_FILE)
+	if ok and type(txt) == "string" then
+		local n = configKey(txt)
+		if n ~= "" then return n end
 	end
-	return list
+	return nil
+end
+local function setAutoLoadName(name)
+	if not writefile or not delfile then return end
+	local key = name and configKey(name) or ""
+	if key == "" then pcall(delfile, AUTOLOAD_FILE)
+	else pcall(writefile, AUTOLOAD_FILE, key) end
 end
 local function encodeConfig(data)
 	if HttpService and HttpService.JSONEncode then
@@ -2979,8 +2976,9 @@ local function decodeKey(v)
 	end
 	return decodeVal(v)
 end
-local function saveSlot(name)
-	if not name or name == "" or name == "empty" then return false end
+local function saveSlot(rawName)
+	local name = configKey(rawName)
+	if name == "" or name == "empty" then return false end
 	local snap = snapshotAppearance()
 	local feats = STATE.features or {}
 	local data = { version = 2, appearance = {}, opts = {}, features = {}, teamCheck = OPTS.teamCheck, savedAt = os.date("%Y-%m-%d %H:%M") }
@@ -3018,8 +3016,9 @@ local function saveSlot(name)
 	return ok
 end
 STATE.saveSlot = saveSlot
-local function loadSlot(name)
-	if not name or name == "" or name == "empty" then return false end
+local function loadSlot(rawName)
+	local name = configKey(rawName)
+	if name == "" or name == "empty" then return false end
 	local ok, text = pcall(function() return readfile(configPath(name)) end)
 	if not ok or not text then
 		Window:Notify({ Title = "SOYHUB", Description = "config not found: " .. name, Lifetime = 3 })
@@ -3067,9 +3066,16 @@ local function loadSlot(name)
 	return true
 end
 STATE.loadSlot = loadSlot
-settingsRight:Header({ Text = "maclib config" })
-settingsRight:Paragraph({ Header = "configs", Body = "Maclib's built-in config manager:" })
-tabs.Settings:InsertConfigSection("Right")
+STATE.autoLoadConfig = function()
+	local name = getAutoLoadName()
+	if not name then return false end
+	local ok = pcall(loadSlot, name)
+	if ok and STATE.configUI then
+		STATE.configUI.autoPick.Text = "AUTO: " .. name
+		STATE.configUI.nameBox.Text = name
+	end
+	return ok
+end
 
 -- Single named Config section at the bottom of Settings (inside Settings' own
 -- tabContent so it scrolls with Settings and is never rebuilt by Maclib).
@@ -3108,7 +3114,13 @@ local function cfgStyle()
 	configUI.nameBox.Font = font
 	configUI.status.TextColor3 = dimCol
 	configUI.status.Font = font
-	for _, b in ipairs({ configUI.saveBtn, configUI.loadBtn, configUI.delBtn }) do
+	configUI.autoLbl.TextColor3 = dimCol
+	configUI.autoLbl.Font = font
+	configUI.autoPick.TextColor3 = textCol
+	configUI.autoPick.Font = font
+	local autoSel = getAutoLoadName()
+	configUI.autoPick.Text = autoSel and ("AUTO: " .. autoSel) or "OFF"
+	for _, b in ipairs({ configUI.saveBtn, configUI.loadBtn, configUI.delBtn, configUI.refreshBtn, configUI.autoPick }) do
 		b.BackgroundColor3 = inputCol
 		b.TextColor3 = textCol
 		b.Font = font
@@ -3225,6 +3237,8 @@ local function cfgRefreshList()
 		cfgCleanup(conn2)
 		table.insert(configUI.rows, { frame = rowFrame, nameLbl = nameLbl, loadBtn = loadBtn, delBtn = delBtn })
 	end
+	local autoSel = getAutoLoadName()
+	configUI.autoPick.Text = autoSel and ("AUTO: " .. autoSel) or "OFF"
 	cfgStyle()
 end
 
@@ -3243,7 +3257,7 @@ local function buildNamedConfigUI()
 	end
 	local host = Instance.new("Frame")
 	host.Name = "SoyHubNamedConfigs"
-	host.Size = UDim2.new(1, 0, 0, 212)
+	host.Size = UDim2.new(1, 0, 0, 252)
 	host.BackgroundTransparency = 1
 	host.BorderSizePixel = 0
 	host.ZIndex = 10
@@ -3270,7 +3284,7 @@ local function buildNamedConfigUI()
 	local inputRow = Instance.new("Frame")
 	inputRow.Name = "InputRow"
 	inputRow.LayoutOrder = 2
-	inputRow.Size = UDim2.new(1, 0, 0, 26)
+	inputRow.Size = UDim2.new(1, 0, 0, 24)
 	inputRow.BackgroundTransparency = 1
 	inputRow.BorderSizePixel = 0
 	inputRow.ZIndex = 12
@@ -3278,8 +3292,8 @@ local function buildNamedConfigUI()
 
 	local nameBox = Instance.new("TextBox")
 	nameBox.Name = "ConfigName"
-	nameBox.Size = UDim2.new(1, -168, 0, 24)
-	nameBox.Position = UDim2.new(0, 0, 0, 1)
+	nameBox.Size = UDim2.new(1, -4, 0, 24)
+	nameBox.Position = UDim2.new(0, 2, 0, 0)
 	nameBox.BackgroundColor3 = cfgColor("input", Color3.fromRGB(16, 30, 22))
 	nameBox.BackgroundTransparency = 0.1
 	nameBox.BorderSizePixel = 0
@@ -3298,17 +3312,29 @@ local function buildNamedConfigUI()
 	boxStroke.Parent = nameBox
 	nameBox.Parent = inputRow
 
-	local saveBtn = cfgButton(inputRow, "Save", "SAVE", 50)
-	saveBtn.Position = UDim2.new(1, -114, 0, 1)
-	local loadBtn = cfgButton(inputRow, "Load", "LOAD", 50)
-	loadBtn.Position = UDim2.new(1, -60, 0, 1)
-	local delBtn = cfgButton(inputRow, "Delete", "DEL", 48)
-	delBtn.Position = UDim2.new(1, -4, 0, 1)
+	local btnRow = Instance.new("Frame")
+	btnRow.Name = "ButtonRow"
+	btnRow.LayoutOrder = 3
+	btnRow.Size = UDim2.new(1, 0, 0, 24)
+	btnRow.BackgroundTransparency = 1
+	btnRow.BorderSizePixel = 0
+	btnRow.ZIndex = 12
+	btnRow.Parent = host
+
+	local saveBtn = cfgButton(btnRow, "Save", "SAVE", 44)
+	saveBtn.Position = UDim2.new(0, 2, 0, 0)
+	local loadBtn = cfgButton(btnRow, "Load", "LOAD", 44)
+	loadBtn.Position = UDim2.new(0, 49, 0, 0)
+	local delBtn = cfgButton(btnRow, "Delete", "DEL", 36)
+	delBtn.Position = UDim2.new(0, 96, 0, 0)
 	delBtn.TextColor3 = cfgColor("dim", Color3.fromRGB(110, 170, 130))
+	local refreshBtn = cfgButton(btnRow, "Refresh", "REFRESH", 56)
+	refreshBtn.Position = UDim2.new(0, 135, 0, 0)
+	refreshBtn.TextSize = 9
 
 	local status = Instance.new("TextLabel")
 	status.Name = "Status"
-	status.LayoutOrder = 3
+	status.LayoutOrder = 4
 	status.Size = UDim2.new(1, 0, 0, 14)
 	status.BackgroundTransparency = 1
 	status.Text = ""
@@ -3321,8 +3347,8 @@ local function buildNamedConfigUI()
 
 	local list = Instance.new("ScrollingFrame")
 	list.Name = "ConfigList"
-	list.LayoutOrder = 4
-	list.Size = UDim2.new(1, 0, 0, 118)
+	list.LayoutOrder = 5
+	list.Size = UDim2.new(1, 0, 0, 112)
 	list.BackgroundColor3 = cfgColor("input", Color3.fromRGB(16, 30, 22))
 	list.BackgroundTransparency = 0.65
 	list.BorderSizePixel = 0
@@ -3353,9 +3379,41 @@ local function buildNamedConfigUI()
 	emptyLabel.ZIndex = 12
 	emptyLabel.Parent = list
 
+	local autoRow = Instance.new("Frame")
+	autoRow.Name = "AutoLoadRow"
+	autoRow.LayoutOrder = 6
+	autoRow.Size = UDim2.new(1, 0, 0, 22)
+	autoRow.BackgroundTransparency = 1
+	autoRow.BorderSizePixel = 0
+	autoRow.ZIndex = 12
+	autoRow.Parent = host
+
+	local autoLbl = Instance.new("TextLabel")
+	autoLbl.Name = "AutoLoadLabel"
+	autoLbl.Size = UDim2.new(0, 62, 0, 20)
+	autoLbl.Position = UDim2.new(0, 2, 0, 1)
+	autoLbl.BackgroundTransparency = 1
+	autoLbl.Text = "AUTO-LOAD"
+	autoLbl.TextXAlignment = Enum.TextXAlignment.Left
+	autoLbl.TextSize = 9
+	autoLbl.Font = appearance.uiFont or "Code"
+	autoLbl.TextColor3 = cfgColor("dim", Color3.fromRGB(110, 170, 130))
+	autoLbl.ZIndex = 12
+	autoLbl.Parent = autoRow
+
+	local autoPick = cfgButton(autoRow, "AutoLoadPick", "OFF", 127)
+	autoPick.Position = UDim2.new(0, 64, 0, 0)
+	autoPick.Size = UDim2.new(1, -66, 0, 22)
+	autoPick.TextSize = 9
+	autoPick.TextXAlignment = Enum.TextXAlignment.Left
+	local autoPad = Instance.new("UIPadding")
+	autoPad.PaddingLeft = UDim.new(0, 6)
+	autoPad.Parent = autoPick
+
 	configUI = {
 		host = host, title = title, nameBox = nameBox, status = status,
-		saveBtn = saveBtn, loadBtn = loadBtn, delBtn = delBtn,
+		saveBtn = saveBtn, loadBtn = loadBtn, delBtn = delBtn, refreshBtn = refreshBtn,
+		autoLbl = autoLbl, autoPick = autoPick,
 		list = list, emptyLabel = emptyLabel, rows = {},
 	}
 	local function currentName()
@@ -3397,7 +3455,34 @@ local function buildNamedConfigUI()
 	local c4 = nameBox.FocusLost:Connect(function(enter)
 		if enter then doSave() end
 	end)
-	cfgCleanup(c1); cfgCleanup(c2); cfgCleanup(c3); cfgCleanup(c4)
+	local c5 = refreshBtn.MouseButton1Click:Connect(function()
+		cfgRefreshList()
+		local autoSel = getAutoLoadName()
+		autoPick.Text = autoSel and ("AUTO: " .. autoSel) or "OFF"
+		status.Text = "refreshed"
+	end)
+	local c6 = autoPick.MouseButton1Click:Connect(function()
+		local names = {}
+		if listfiles then
+			pcall(function()
+				for _, f in ipairs(listfiles(CONFIG_DIR)) do
+					local n = string.match(f, "([^/\\]+)%.json$")
+					if n and n ~= "empty" then table.insert(names, n) end
+				end
+			end)
+		end
+		table.sort(names)
+		local cur = getAutoLoadName()
+		local nextName = nil
+		for i, n in ipairs(names) do
+			if not cur then nextName = n; break end
+			if n == cur then nextName = names[i + 1]; break end
+		end
+		setAutoLoadName(nextName)
+		autoPick.Text = nextName and ("AUTO: " .. nextName) or "OFF"
+		status.Text = nextName and ("auto-load: " .. nextName) or "auto-load: OFF"
+	end)
+	cfgCleanup(c1); cfgCleanup(c2); cfgCleanup(c3); cfgCleanup(c4); cfgCleanup(c5); cfgCleanup(c6)
 	STATE.configUI = configUI
 	STATE.refreshConfigList = cfgRefreshList
 	cfgRefreshList()
@@ -3858,6 +3943,7 @@ function syncFeature(f)
 		refreshFeatureDisplay(f)
 	end
 end
+STATE.syncFeature = syncFeature
 
 function closeModeMenu()
 	modeFrame.Visible = false
@@ -4597,6 +4683,13 @@ STATE.restoreWeaponMods = function()
 		end)
 	end
 	table.clear(STATE.origWeaponModes or {})
+	for id, rpm in pairs(STATE.origWeaponRPMs or {}) do
+		pcall(function()
+			local list = GAME_HOOKS.weaponConfigs and GAME_HOOKS.weaponConfigs.List
+			if list and list[id] then list[id].RPM = rpm end
+		end)
+	end
+	table.clear(STATE.origWeaponRPMs or {})
 	for stat, fi in pairs(STATE.origStatIntervals or {}) do
 		pcall(function() stat.FireInterval = fi end)
 	end
@@ -4622,7 +4715,11 @@ local function applyWeaponMods()
 	local rapidOn = rapidFeat and rapidFeat.active or false
 	local instantOn = instantFeat and instantFeat.active or false
 	local silentOn = silentFeat and silentFeat.active or false
-	local mult = rapidOn and math.clamp(tonumber(OPTS.rapidFireMult) or 2, 1, 5) or 1
+	-- Silent Aim carries built-in instant/fast-hit convergence: zero spread/recoil
+	-- and a faster capped fire interval so bullets land immediately on target.
+	local fastOn = silentOn or OPTS.instaHit == true
+	local rapidMult = rapidOn and math.clamp(tonumber(OPTS.rapidFireMult) or 2, 1, 5) or 1
+	local mult = math.max(rapidMult, fastOn and 1.5 or 1)
 
 	-- Make semi-auto guns (snipers, shotguns, pistols) hold-to-fire like full auto
 	pcall(function()
@@ -4638,7 +4735,22 @@ local function applyWeaponMods()
 		end
 	end)
 
-	-- Patch the game's cached WeaponStats FireInterval so its own fire loop obeys Rapid Fire
+	-- Patch both the weapon configs' RPM and the live WeaponStats cache so the
+	-- game's own fire loop (v3.FireInterval) actually runs at the Rapid Fire rate.
+	pcall(function()
+		local list = GAME_HOOKS.weaponConfigs and GAME_HOOKS.weaponConfigs.List
+		if list then
+			if STATE.origWeaponRPMs == nil then STATE.origWeaponRPMs = {} end
+			for id, w in pairs(list) do
+				if type(w) == "table" and type(w.RPM) == "number" and w.RPM > 0 then
+					if STATE.origWeaponRPMs[id] == nil then STATE.origWeaponRPMs[id] = w.RPM end
+					local want = math.min(STATE.origWeaponRPMs[id] * math.max(1, mult), 1200)
+					if math.abs(w.RPM - want) > 1e-3 then w.RPM = want end
+				end
+			end
+		end
+	end)
+
 	pcall(function()
 		local shared = ReplicatedStorage:FindFirstChild("Shared")
 		local combat = shared and shared:FindFirstChild("Combat")
@@ -4650,11 +4762,8 @@ local function applyWeaponMods()
 			if type(stat) == "table" then
 				if type(stat.FireInterval) == "number" then
 					if STATE.origStatIntervals[stat] == nil then STATE.origStatIntervals[stat] = stat.FireInterval end
-					-- Floor at 55% of the game's own interval: fast, but avoids server
-					-- "invalid shot" cooldown rejections when Rapid Fire is cranked up.
-					-- On an invalid streak, ease back to native pace until a hit lands.
-					local floorFactor = STATE.firePacePenalty and 0.95 or 0.55
-					local want = math.max(STATE.origStatIntervals[stat] * floorFactor, STATE.origStatIntervals[stat] / mult)
+					-- Full rapid speed: 1/mult of native, floored at 35% native.
+					local want = math.max(STATE.origStatIntervals[stat] * 0.35, STATE.origStatIntervals[stat] / mult)
 					if math.abs(stat.FireInterval - want) > 1e-5 then stat.FireInterval = want end
 				end
 				if type(stat.ReloadTime) == "number" then
@@ -4665,7 +4774,7 @@ local function applyWeaponMods()
 				-- Zero spread/recoil on rapid/silent/insta so bullets stay on the
 				-- authoritative hitsArray direction and don't cause invalid hits.
 				local noSpreadOn = FEATURES and FEATURES["No Spread"] and FEATURES["No Spread"].active or false
-				if noSpreadOn or OPTS.instaHit == true then
+				if noSpreadOn or fastOn then
 					if STATE.origStatAccuracy[stat] == nil then
 						STATE.origStatAccuracy[stat] = {
 							HipSpread = stat.HipSpread,
@@ -5110,9 +5219,10 @@ registerFeature("Silent Aim", {
 			pcall(STATE.mouse1releaseSafe)
 			triggerHeld = false
 		end
+		applyWeaponMods()
 	end,
 	tick = function(dt, f)
-		currentAim = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius)
+		currentAim = STATE.smartSilentTarget(UserInputService:GetMouseLocation())
 	end,
 })
 
@@ -5172,7 +5282,8 @@ local function directFireAtTarget(fire)
 	if now - lastDirectFireAt < gate then return false end
 	local origin = cam.CFrame.Position
 	local mp = UserInputService:GetMouseLocation()
-	local best = nearestTarget(mp, OPTS.fovRadius) or currentAim
+	local best = STATE.smartSilentTarget(mp) or nearestTarget(mp, OPTS.fovRadius) or currentAim
+	if best and OPTS.visibilityCheck and best.visible == false then best = nil end
 	local hits
 	if best and best.part and best.part.Parent then
 		local delta = best.part.Position - origin
@@ -5202,7 +5313,7 @@ end
 
 local HBE_PARTS = { "Head", "HumanoidRootPart", "UpperTorso", "Torso" }
 local HBE_BONE_OPTIONS = { "Head", "HumanoidRootPart", "Head + HumanoidRootPart", "Head + Torso", "Torso", "All Parts" }
-local function hbePartsFor(t)
+function hbePartsFor(t)
 	local sel = OPTS.hbeBone or "Head"
 	local names
 	if sel == "Head" then names = { "Head" }
@@ -5286,27 +5397,20 @@ local function crosshairOnTarget(cam, mp)
 	return false
 end
 
--- Invalid-shot detection: the server silently rejects shots fired faster than its
--- own cooldown (no HitMarker Store update for a consumed magazine round). Watch
--- Store("Ammo").Mag + Store("HitMarker").At; on a streak, briefly release the
--- trigger once and ease client fire pace back to native until a hit lands, then
--- immediately re-hold (full-auto stays full-auto, never reduced to 1 bullet).
+-- Diagnostic-only invalid-shot tracking: never throttle Rapid Fire or release
+-- the trigger on a miss. Releasing mouse1 on an invalid streak made the gun go
+-- silent and pinned the fire interval back to native pace.
 local lastValidHitAt = os.clock()
 local lastSeenMag = nil
 local invalidStreak = 0
-local fireResyncUntil = 0
 local function updateInvalidDetection()
 	local store = GAME_HOOKS.clientStore
 	if not store or type(store.Get) ~= "function" then return end
 	local hm = store.Get("HitMarker")
 	if type(hm) == "table" and type(hm.At) == "number" and hm.At > lastValidHitAt then
 		lastValidHitAt = hm.At
-		if invalidStreak > 0 or STATE.firePacePenalty then
-			invalidStreak = 0
-			STATE.invalidStreak = 0
-			STATE.firePacePenalty = false
-			pcall(applyWeaponMods)
-		end
+		invalidStreak = 0
+		STATE.invalidStreak = 0
 	end
 	local ammo = store.Get("Ammo")
 	local mag = type(ammo) == "table" and ammo.Mag or nil
@@ -5316,16 +5420,6 @@ local function updateInvalidDetection()
 		if aiming and os.clock() - lastValidHitAt > 0.16 then
 			invalidStreak = invalidStreak + 1
 			STATE.invalidStreak = invalidStreak
-			if invalidStreak >= 2 and os.clock() > fireResyncUntil then
-				fireResyncUntil = os.clock() + 0.075
-				STATE.firePacePenalty = true
-				pcall(applyWeaponMods)
-				if triggerHeld then
-					pcall(STATE.mouse1releaseSafe)
-					triggerHeld = false
-					STATE.triggerSemiArmed = true
-				end
-			end
 		else
 			invalidStreak = 0
 			STATE.invalidStreak = 0
@@ -5358,7 +5452,13 @@ local function triggerbotTick(dt, f)
 		STATE.triggerReleaseAt = nil
 		updateWeaponFire(false, fire)
 	end
-	if not crosshairOnTarget(c, UserInputService:GetMouseLocation()) then
+	-- Smart Triggerbot / Auto Fire: fire whenever Silent Aim has a hittable
+	-- extended hitbox inside FOV (visible, or any FOV target when Only Visible
+	-- is off), not only when the raw crosshair lands on an unexpanded part.
+	local mp = UserInputService:GetMouseLocation()
+	local aim = STATE.smartSilentTarget(mp)
+	local hittable = aim and (aim.visible or not OPTS.visibilityCheck) or false
+	if not hittable and not crosshairOnTarget(c, mp) then
 		updateWeaponFire(false, fire)
 		return
 	end
@@ -5588,7 +5688,7 @@ combatLeft:Slider({
 	Callback = function(v) OPTS.killAuraRadius = v end,
 }, "AuraRadius")
 
-local function getHbeBaseSize(part)
+function getHbeBaseSize(part)
 	return hbeSaved[part] or part.Size
 end
 local function restoreHbe()
@@ -5849,7 +5949,10 @@ combatRight:Toggle({
 registerFeature("Fast Bullet / Insta Hit", {
 	name = "Fast Bullet / Instahit", section = combatRight, icon = ICON.speed,
 	mode = "Toggle",
-	apply = function(on) applyWeaponMods() end,
+	apply = function(on)
+		OPTS.instaHit = on == true
+		applyWeaponMods()
+	end,
 })
 
 registerFeature("No Recoil", {
@@ -6165,78 +6268,48 @@ registerFeature("Noclip", {
 
 makeHeader(moveRight, "jumping & teleport")
 
--- ROB RUNNER gates jumps with MovementController's u74 timestamp (upvalue 11 of
--- onJumpRequest, shared with step). Zero it and call the game's own Jump() so
--- the custom movement physics actually launches every jump.
-local infJumpConn = nil
-local infJumpHoldStart = 0
-local infJumpLastLaunch = 0
-local function getJumpApi()
-	if STATE.jumpApi then return STATE.jumpApi end
-	local ok, mc = pcall(function()
-		return require(LocalPlayer.PlayerScripts.Client.Controllers.MovementController)
-	end)
-	if not ok or type(mc) ~= "table" or type(mc.Jump) ~= "function" then return nil end
-	local onReq = debug.getupvalue(mc.Jump, 2)
-	if type(onReq) ~= "function" then return nil end
-	local cdIdx
-	for i = 1, debug.getinfo(onReq).nups do
-		local v = debug.getupvalue(onReq, i)
-		if type(v) == "number" and v > 100 and v < os.clock() + 5 then cdIdx = i break end
-	end
-	STATE.jumpApi = { mc = mc, onReq = onReq, cdIdx = cdIdx }
-	return STATE.jumpApi
+-- Hold Space for smooth infinite lift. Never inject JumpRequest / ChangeState or
+-- zero the game's jump cooldown on the ground: that spammed non-stop jumps and
+-- ground-check physics every frame (the cause of the lag + bouncing).
+-- A Line-mode LinearVelocity enforces vertical lift only, so horizontal WASD
+-- movement stays natural, pushback can't cancel the climb, and releasing Space
+-- disables the constraint completely (zero idle work, zero bouncing).
+local infJumpAtt, infJumpLV
+local function clearInfJumpConstraint()
+	if infJumpLV then pcall(function() infJumpLV:Destroy() end); infJumpLV = nil end
+	if infJumpAtt then pcall(function() infJumpAtt:Destroy() end); infJumpAtt = nil end
 end
+registerCleanup(clearInfJumpConstraint)
 registerFeature("Infinite Jump", {
 	name = "Inf. Jump", section = moveRight, icon = ICON.jump,
 	mode = "Toggle",
 	apply = function(on)
-		if infJumpConn then pcall(function() infJumpConn:Disconnect() end); infJumpConn = nil end
-		if not on then return end
-		infJumpConn = UserInputService.JumpRequest:Connect(function()
-			local api = getJumpApi()
-			local h = getHumanoid()
-			if h then pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end) end
-			if api then
-				if api.cdIdx then pcall(function() debug.setupvalue(api.onReq, api.cdIdx, 0) end) end
-				pcall(function() api.mc.Jump(api.mc) end)
-			end
-		end)
-		registerCleanup(infJumpConn)
+		if not on then clearInfJumpConstraint() end
 	end,
 	tick = function(dt, f)
-		local api = getJumpApi()
-		if api and api.cdIdx then pcall(function() debug.setupvalue(api.onReq, api.cdIdx, 0) end) end
-		local h, root = getHumanoid(), getRoot()
-		if not h or not root then return end
-		local now = os.clock()
 		local holding = UserInputService:IsKeyDown(Enum.KeyCode.Space)
-		if holding then
-			-- Hold Space to fly: continuous lift + movement-only horizontal velocity
-			-- cancels knockback/pushback so you climb smoothly.
-			if infJumpHoldStart == 0 then infJumpHoldStart = now end
-			if now - infJumpLastLaunch >= 0.12 then
-				infJumpLastLaunch = now
-				pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end)
-				if api then pcall(function() api.mc.Jump(api.mc) end) end
-			end
-			local vel = root.AssemblyLinearVelocity
-			local move = h.MoveDirection
-			local horiz = move.Magnitude > 0.1 and move.Unit * h.WalkSpeed
-				or Vector3.new(vel.X, 0, vel.Z) * 0.35
-			pcall(function()
-				root.AssemblyLinearVelocity = Vector3.new(horiz.X, math.max(vel.Y, 32), horiz.Z)
-			end)
+		if not holding then
+			if infJumpLV then pcall(function() infJumpLV.Enabled = false end) end
 			return
 		end
-		infJumpHoldStart = 0
-		local grounded = h:GetState() == Enum.HumanoidStateType.Landed
-			or h:GetState() == Enum.HumanoidStateType.Running
-		if grounded and now - infJumpLastLaunch >= 0.08 then
-			infJumpLastLaunch = now
-			pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end)
-			if api then pcall(function() api.mc.Jump(api.mc) end) end
+		local root = getRoot()
+		if not root then return end
+		if not infJumpAtt or infJumpAtt.Parent ~= root or not infJumpLV or infJumpLV.Parent ~= root then
+			clearInfJumpConstraint()
+			infJumpAtt = Instance.new("Attachment")
+			infJumpAtt.Name = "SoyInfJumpAtt"
+			infJumpAtt.Parent = root
+			infJumpLV = Instance.new("LinearVelocity")
+			infJumpLV.Name = "SoyInfJumpLV"
+			infJumpLV.Attachment0 = infJumpAtt
+			infJumpLV.VelocityConstraintMode = Enum.VelocityConstraintMode.Line
+			infJumpLV.LineDirection = Vector3.new(0, 1, 0)
+			infJumpLV.LineVelocity = 34
+			infJumpLV.MaxForce = 100000
+			infJumpLV.Enabled = false
+			infJumpLV.Parent = root
 		end
+		pcall(function() infJumpLV.Enabled = true end)
 	end,
 })
 
@@ -8993,6 +9066,88 @@ wrapFeature("No Spread", function(on)
 	end
 end)
 
+-- Smart extended-hitbox acquisition (no camera snap): project the HBE box of each
+-- target and instantly prefer the closest VISIBLE box intersecting the FOV ring.
+-- Visibility is checked against the near surface of the expanded box so a wall
+-- just short of the real part center doesn't hide a visible extended hitbox.
+STATE.smartSilentTarget = function(mp)
+	local now = os.clock()
+	if STATE.smartCacheUntil and now < STATE.smartCacheUntil and STATE.smartCacheMp == mp then
+		return STATE.smartCacheVal
+	end
+	local cam = getCamera()
+	if not cam then return nil end
+	local fov = tonumber(OPTS.fovRadius) or 120
+	local studs = tonumber(OPTS.hitboxExpand) or 0
+	local hbeOn = FEATURES["Hitbox Expander (HBE)"] and FEATURES["Hitbox Expander (HBE)"].active
+	local effStuds = hbeOn and studs or 0
+	local maxDist = OPTS.aimMaxDist or 20000
+	local pxPerDeg = cam.ViewportSize.X / math.max(30, cam.FieldOfView)
+	local look = cam.CFrame.LookVector
+	local camPos = cam.CFrame.Position
+	local best, bestScore, hidden, hiddenScore = nil, math.huge, nil, math.huge
+	for _, t in ipairs(getTargetChars(false)) do
+		-- Consider the chosen aim bone plus every HBE-expanded bone so Triggerbot /
+		-- Auto Fire reacts to ANY visible expanded hitbox in FOV.
+		local candidates = { getAimPart(t, OPTS.aimBone) }
+		if effStuds > 0 then
+			for _, entry in ipairs(hbePartsFor(t)) do table.insert(candidates, entry.part) end
+		end
+		for _, part in ipairs(candidates) do
+			if part and part.Parent then
+				local toPart = part.Position - camPos
+				if toPart.Magnitude > 0.01 and toPart.Magnitude <= maxDist then
+					local vp, inFront = cam:WorldToViewportPoint(part.Position)
+					local centerScore
+					if inFront then
+						centerScore = Vector2.new(vp.X - mp.X, vp.Y - mp.Y).Magnitude
+					else
+						centerScore = math.deg(math.acos(math.clamp(look:Dot(toPart.Unit), -1, 1))) * pxPerDeg
+					end
+					local score = centerScore
+					if effStuds > 0 and inFront then
+						local size = getHbeBaseSize(part) + Vector3.new(effStuds, effStuds, effStuds)
+						local cf = part.CFrame
+						local hx, hy, hz = size.X * 0.5, size.Y * 0.5, size.Z * 0.5
+						local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+						for sx = -1, 1, 2 do
+							for sy = -1, 1, 2 do
+								for sz = -1, 1, 2 do
+									local cvp = cam:WorldToViewportPoint(cf * Vector3.new(sx * hx, sy * hy, sz * hz))
+									if cvp.X < minX then minX = cvp.X end
+									if cvp.Y < minY then minY = cvp.Y end
+									if cvp.X > maxX then maxX = cvp.X end
+									if cvp.Y > maxY then maxY = cvp.Y end
+								end
+							end
+						end
+						local dx = math.max(minX - mp.X, 0, mp.X - maxX)
+						local dy = math.max(minY - mp.Y, 0, mp.Y - maxY)
+						score = math.min(score, Vector2.new(dx, dy).Magnitude)
+					end
+					if score <= fov then
+						local vis = raycastVisible(camPos, part.Position, t.char)
+						if not vis and effStuds > 0 then
+							local nearPos = part.Position + (camPos - part.Position).Unit * (effStuds * 0.5)
+							vis = raycastVisible(camPos, nearPos, t.char)
+						end
+						local rec = { target = t, part = part, screenDist = score, worldPos = part.Position, visible = vis }
+						if vis then
+							local weighted = score + toPart.Magnitude * 0.0005
+							if weighted < bestScore then bestScore = weighted; best = rec end
+						elseif not OPTS.visibilityCheck and score < hiddenScore then
+							hiddenScore = score; hidden = rec
+						end
+					end
+				end
+			end
+		end
+	end
+	STATE.smartCacheUntil = now + 0.03
+	STATE.smartCacheMp = mp
+	STATE.smartCacheVal = best or hidden
+	return STATE.smartCacheVal
+end
 do
 	local fr = GAME_HOOKS.fireRemote
 	STATE.fireRemoteAtHook = fr
@@ -9004,7 +9159,9 @@ do
 				if self == fr and method == "FireServer" then
 					local args = { ... }
 					local silent = FEATURES["Silent Aim"] and FEATURES["Silent Aim"].active
-					local insta = OPTS.instaHit == true
+					-- Built-in instant/fast hit with Silent Aim: every pellet converges
+					-- immediately on the server-valid part center of the acquired target.
+					local insta = OPTS.instaHit == true or silent == true
 					local wall = FEATURES["Wallbang / Penetration"] and FEATURES["Wallbang / Penetration"].active
 					local magic = FEATURES["Magic Bullet"] and FEATURES["Magic Bullet"].active
 					local manip = FEATURES["Bullet Manipulator"] and FEATURES["Bullet Manipulator"].active
@@ -9015,7 +9172,9 @@ do
 					if not checkcaller() and (silent or insta or wall or magic or manip) and typeof(args[2]) == "Vector3" and hitsArray then
 						local origin = args[2]
 						local mp = UserInputService:GetMouseLocation()
-						local best = nearestTarget(mp, OPTS.fovRadius)
+						local best = STATE.smartSilentTarget(mp)
+						if best and OPTS.visibilityCheck and not best.visible and not wall then best = nil end
+						if not best then best = nearestTarget(mp, OPTS.fovRadius) end
 						if not best and currentAim then
 							best = currentAim
 						end
@@ -9445,6 +9604,7 @@ appearance.scale = math.clamp(tonumber(appearance.scale) or 100, 85, 130)
 applyAppearance()
 buildBackground(appearance.background or "Grid")
 buildAmbient()
+if STATE.autoLoadConfig then pcall(STATE.autoLoadConfig) end
 
 
 -- Drag anywhere on menu except interactive controls
