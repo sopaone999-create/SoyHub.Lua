@@ -3756,6 +3756,7 @@ OPTS = {
 	aimKey = Enum.KeyCode.E,
 	aimEnabled = false,
 	fovRadius = 120,
+	aimMaxDist = 20000,
 	fovVisible = true,
 	aimBone = "Head",
 	smoothness = 0.35,
@@ -3963,16 +3964,28 @@ function nearestTarget(screenPos, maxDist)
 	if not cur then return nil end
 	local mousePos = screenPos or UserInputService:GetMouseLocation()
 	local best, bestScore = nil, math.huge
+	-- Convert off-screen angles into pixel-equivalent distance so a high FOV can
+	-- reach targets 180 degrees behind the camera (up to full 360 coverage).
+	local pxPerDeg = cur.ViewportSize.X / math.max(30, cur.FieldOfView)
+	local look = cur.CFrame.LookVector
+	local camPos = cur.CFrame.Position
 	for _, t in ipairs(getTargetChars(false)) do
 		local part = getAimPart(t, OPTS.aimBone)
 		if part then
-			local vp, inFront = cur:WorldToViewportPoint(part.Position)
-			if inFront then
-				local dist = Vector2.new(vp.X - mousePos.X, vp.Y - mousePos.Y).Magnitude
-				if dist <= (maxDist or OPTS.fovRadius) and dist < bestScore then
-					if not OPTS.visibilityCheck or raycastVisible(cur.CFrame.Position, part.Position, t.char) then
-						bestScore = dist
-						best = { target = t, part = part, screenDist = dist, worldPos = part.Position }
+			local toPart = part.Position - camPos
+			if toPart.Magnitude > 0.01 and toPart.Magnitude <= (OPTS.aimMaxDist or 20000) then
+				local score
+				local vp, inFront = cur:WorldToViewportPoint(part.Position)
+				if inFront then
+					score = Vector2.new(vp.X - mousePos.X, vp.Y - mousePos.Y).Magnitude
+				else
+					local angle = math.deg(math.acos(math.clamp(look:Dot(toPart.Unit), -1, 1)))
+					score = angle * pxPerDeg
+				end
+				if score <= (maxDist or OPTS.fovRadius) and score < bestScore then
+					if not OPTS.visibilityCheck or raycastVisible(camPos, part.Position, t.char) then
+						bestScore = score
+						best = { target = t, part = part, screenDist = score, worldPos = part.Position }
 					end
 				end
 			end
@@ -4183,7 +4196,6 @@ local lastTrigger = 0
 local triggerHeld = false
 local silentOldIndex = nil
 local silentMouse = nil
-local silentOldNamecall = nil
 local recoilLastPitch = nil
 local recoilLastShot = 0
 local flyBodyVel = nil
@@ -4346,85 +4358,45 @@ registerFeature("Aimbot / Aimlock", {
 	end,
 })
 
--- Silent Aim: ROB RUNNER's WeaponController fires through Workspace:Raycast (not mouse.Hit),
--- so hook both mouse.Hit/Target (__index) and Workspace:Raycast / FindPartOnRay (__namecall).
-local silentHookWrap = (type(newcclosure) == "function") and newcclosure or function(fn) return fn end
-local function silentNearShooter(origin)
-	local cam = getCamera()
-	if cam and (origin - cam.CFrame.Position).Magnitude < 30 then return true end
-	local root = getRoot()
-	return root ~= nil and (origin - root.Position).Magnitude < 30
-end
-local function silentAimDir(origin, oldLen)
-	if not currentAim or not currentAim.part or not currentAim.part.Parent then return nil end
-	local to = currentAim.part.Position - origin
-	local dist = to.Magnitude
-	if dist < 0.01 then return nil end
-	return to.Unit * math.max(oldLen, dist + 8)
-end
-local function silentActive()
-	local f = FEATURES and FEATURES["Silent Aim"]
-	return f and f.active and currentAim and currentAim.part and currentAim.part.Parent or false
-end
-
-local function installSilentHooks()
-	if silentOldNamecall then return end
+-- Silent Aim: rewrite the game's Fire remote hitsArray (existing hook below).
+-- Only hook this specific mouse object for Hit/Target; never hook game-wide
+-- Workspace:Raycast, because ROB RUNNER uses those raycasts for camera/stretch res.
+local function installSilentMouseHook()
+	if silentOldIndex then return end
 	if not silentMouse then silentMouse = getMouse() end
+	if not silentMouse then return end
 	pcall(function()
-		silentOldIndex = hookmetamethod(game, "__index", silentHookWrap(function(self, idx)
-			if not checkcaller() and silentActive() and self == silentMouse then
-				if idx == "Hit" then return CFrame.new(currentAim.part.Position) end
-				if idx == "Target" then return currentAim.part end
-			end
-			return silentOldIndex(self, idx)
-		end))
-	end)
-	pcall(function()
-		silentOldNamecall = hookmetamethod(game, "__namecall", silentHookWrap(function(self, ...)
-			if not checkcaller() and silentActive() and self == Workspace then
-				local method = getnamecallmethod()
-				if method == "Raycast" then
-					local args = table.pack(...)
-					local o, d = args[1], args[2]
-					if typeof(o) == "Vector3" and typeof(d) == "Vector3" and d.Magnitude > 20 and silentNearShooter(o) then
-						local dir = silentAimDir(o, d.Magnitude)
-						if dir then
-							args[2] = dir
-							return silentOldNamecall(self, table.unpack(args, 1, args.n))
-						end
-					end
-				elseif method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" or method == "FindPartOnRay" then
-					local args = table.pack(...)
-					local r = args[1]
-					if typeof(r) == "Ray" and r.Direction.Magnitude > 20 and silentNearShooter(r.Origin) then
-						local dir = silentAimDir(r.Origin, r.Direction.Magnitude)
-						if dir then
-							args[1] = Ray.new(r.Origin, dir)
-							return silentOldNamecall(self, table.unpack(args, 1, args.n))
-						end
-					end
+		local orig, hookFn
+		hookFn = function(self, idx)
+			if not checkcaller() and FEATURES["Silent Aim"] and FEATURES["Silent Aim"].active and currentAim and currentAim.part and currentAim.part.Parent then
+				if self == silentMouse then
+					if idx == "Hit" then return CFrame.new(currentAim.part.Position) end
+					if idx == "Target" then return currentAim.part end
 				end
 			end
-			return silentOldNamecall(self, ...)
-		end))
-	end)
-	registerCleanup(function()
-		if silentOldIndex then pcall(function() hookmetamethod(game, "__index", silentOldIndex) end); silentOldIndex = nil end
-		if silentOldNamecall then pcall(function() hookmetamethod(game, "__namecall", silentOldNamecall) end); silentOldNamecall = nil end
+			return orig(self, idx)
+		end
+		orig = hookmetamethod(silentMouse, "__index", hookFn)
+		silentOldIndex = orig
+		registerCleanup(function()
+			if silentMouse and silentOldIndex then
+				pcall(function() hookmetamethod(silentMouse, "__index", silentOldIndex) end)
+			end
+			silentOldIndex = nil
+		end)
 	end)
 end
 
-STATE.silentHooksInstalled = function() return silentOldNamecall ~= nil end
+STATE.silentMouseHookInstalled = function() return silentOldIndex ~= nil end
 
 registerFeature("Silent Aim", {
 	name = "Silent Aim", section = combatLeft, icon = ICON.silent,
 	mode = "Toggle",
 	apply = function(on)
-		if on then installSilentHooks() end
+		if on then installSilentMouseHook() end
 	end,
 	tick = function(dt, f)
 		currentAim = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius)
-		if f.active and not silentOldNamecall then installSilentHooks() end
 	end,
 })
 
@@ -4731,10 +4703,15 @@ registerFeature("FOV Circle", {
 })
 
 combatRight:Slider({
-	Name = "FOV Radius", Default = OPTS.fovRadius, Minimum = 30, Maximum = 400,
+	Name = "FOV Radius", Default = OPTS.fovRadius, Minimum = 30, Maximum = 2500,
 	DisplayMethod = "Round", Precision = 0, Suffix = " px",
 	Callback = function(v) OPTS.fovRadius = v end,
 }, "FovRadius")
+combatRight:Slider({
+	Name = "Aim Distance", Default = OPTS.aimMaxDist, Minimum = 100, Maximum = 20000,
+	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
+	Callback = function(v) OPTS.aimMaxDist = v end,
+}, "AimDistance")
 
 combatRight:Dropdown({
 	Name = "Target Bone (Aim + Silent)", Search = false, Multi = false, Required = true,
@@ -5767,7 +5744,7 @@ visualLeft:Toggle({ Name = "Off-Screen Arrows", Default = OPTS.espOffscreen, Cal
 -- ESP colors moved to Colors tab (paintbrush icon)
 
 visualLeft:Slider({
-	Name = "ESP Range", Default = OPTS.espMaxDist, Minimum = 100, Maximum = 5000,
+	Name = "ESP Range", Default = OPTS.espMaxDist, Minimum = 100, Maximum = 20000,
 	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
 	Callback = function(v) OPTS.espMaxDist = v end,
 }, "EspMaxDist")
