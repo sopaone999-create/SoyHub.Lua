@@ -3014,8 +3014,15 @@ local function restoreAllFeatures()
 	end
 	for _, fn in ipairs(STATE.featureConns) do pcall(fn) end
 	STATE.featureConns = {}
-	for _, d in ipairs(STATE.featureDrawings) do pcall(function() d:Destroy() end) end
+	for _, d in ipairs(STATE.featureDrawings) do
+		pcall(function()
+			if typeof(d) == "Instance" then d:Destroy()
+			elseif type(d.Remove) == "function" then d:Remove()
+			elseif type(d.Destroy) == "function" then d:Destroy() end
+		end)
+	end
 	STATE.featureDrawings = {}
+	table.clear(STATE.drawPool or {})
 	for k, v in pairs(STATE.featureSaved) do
 		pcall(function() STATE.featureSaved[k] = nil end)
 	end
@@ -4359,42 +4366,20 @@ registerFeature("Aimbot / Aimlock", {
 	end,
 })
 
--- Silent Aim: rewrite the game's Fire remote hitsArray (existing hook below).
--- Only hook this specific mouse object for Hit/Target; never hook game-wide
--- Workspace:Raycast, because ROB RUNNER uses those raycasts for camera/stretch res.
-local function installSilentMouseHook()
-	if silentOldIndex then return end
-	if not silentMouse then silentMouse = getMouse() end
-	if not silentMouse then return end
-	pcall(function()
-		local orig, hookFn
-		hookFn = function(self, idx)
-			if not checkcaller() and FEATURES["Silent Aim"] and FEATURES["Silent Aim"].active and currentAim and currentAim.part and currentAim.part.Parent then
-				if self == silentMouse then
-					if idx == "Hit" then return CFrame.new(currentAim.part.Position) end
-					if idx == "Target" then return currentAim.part end
-				end
-			end
-			return orig(self, idx)
-		end
-		orig = hookmetamethod(silentMouse, "__index", hookFn)
-		silentOldIndex = orig
-		registerCleanup(function()
-			if silentMouse and silentOldIndex then
-				pcall(function() hookmetamethod(silentMouse, "__index", silentOldIndex) end)
-			end
-			silentOldIndex = nil
-		end)
-	end)
-end
-
-STATE.silentMouseHookInstalled = function() return silentOldIndex ~= nil end
+-- Silent Aim: ROB RUNNER fires through Net.Get("Fire"):FireServer(mode, origin, hitsArray, ...).
+-- Only rewrite that specific remote's hitsArray (scoped __namecall hook below).
+-- Never hook Instance __index or Workspace:Raycast: Real's hookmetamethod hooks the
+-- shared Instance metatable, which freezes the character/camera and breaks aspect ratio.
+STATE.silentMouseHookInstalled = function() return false end
 
 registerFeature("Silent Aim", {
 	name = "Silent Aim", section = combatLeft, icon = ICON.silent,
 	mode = "Toggle",
 	apply = function(on)
-		if on then installSilentMouseHook() end
+		if not on and triggerHeld then
+			pcall(STATE.mouse1releaseSafe)
+			triggerHeld = false
+		end
 	end,
 	tick = function(dt, f)
 		currentAim = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius)
@@ -4690,21 +4675,40 @@ registerFeature("FOV Circle", {
 	apply = function(on) if not on then hideDrawGroup("FOV") end end,
 	tick = function(dt, f)
 		local circle = getDraw("FOV", "main", "Circle")
+		local label = getDraw("FOV", "coverage", "Text")
 		if not circle then return end
 		local mp = UserInputService:GetMouseLocation()
 		local pal = getVisualPalette()
+		local vp = getCamera() and getCamera().ViewportSize or Vector2.new(1000, 600)
+		local screenR = math.min(vp.X, vp.Y) * 0.46
+		local r = OPTS.fovRadius or 120
+		-- Draw the circle clamped to the screen so high (180/360 deg) FOV stays visible.
 		circle.Position = Vector2.new(mp.X, mp.Y)
-		circle.Radius = OPTS.fovRadius
+		circle.Radius = math.min(r, screenR)
 		circle.Color = pal.box
 		circle.Thickness = 1
 		circle.Filled = false
 		circle.Transparency = 0.55
 		circle.Visible = true
+		if label then
+			if r > screenR then
+				local pxPerDeg = vp.X / math.max(30, getCamera().FieldOfView)
+				local deg = math.min(360, math.floor(r / pxPerDeg))
+				label.Text = "FOV " .. deg .. "° (360° behind included)"
+				label.Position = Vector2.new(vp.X * 0.5, 26)
+				label.Color = pal.box
+				label.Size = 14
+				label.Center = true
+				label.Visible = true
+			else
+				label.Visible = false
+			end
+		end
 	end,
 })
 
 combatRight:Slider({
-	Name = "FOV Radius", Default = OPTS.fovRadius, Minimum = 30, Maximum = 2500,
+	Name = "FOV Radius", Default = OPTS.fovRadius, Minimum = 30, Maximum = 8000,
 	DisplayMethod = "Round", Precision = 0, Suffix = " px",
 	Callback = function(v) OPTS.fovRadius = v end,
 }, "FovRadius")
@@ -6877,9 +6881,10 @@ end)
 
 do
 	local fr = GAME_HOOKS.fireRemote
+	STATE.fireRemoteAtHook = fr
 	if fr then
 		local orig
-		pcall(function()
+		local hookOk, hookErr = pcall(function()
 			orig = hookmetamethod(fr, "__namecall", function(self, method, ...)
 				if self == fr and method == "FireServer" then
 					local args = { ... }
@@ -6923,6 +6928,9 @@ do
 				return orig(self, method, ...)
 			end)
 		end)
+		STATE.fireHookOk = hookOk
+		STATE.fireHookErr = hookErr
+		STATE.fireHookType = orig and debug.getinfo(orig).what or "none"
 		if orig then
 			registerCleanup(function()
 				pcall(function() hookmetamethod(fr, "__namecall", orig) end)
