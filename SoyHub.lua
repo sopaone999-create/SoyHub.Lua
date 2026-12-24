@@ -36,7 +36,7 @@ local function cleanupOld()
 	if STATE.styleLoop then pcall(function() STATE.styleLoop:Disconnect() end) end
 	if STATE.bgLoop then pcall(function() STATE.bgLoop:Disconnect() end) end
 	if STATE.ambientLoop then pcall(function() STATE.ambientLoop:Disconnect() end) end
-	if STATE.logoLoop then pcall(function() STATE.logoLoop:Disconnect() end) end
+	if STATE.logoLoop then pcall(function() STATE.logoLoop:Disconnect() end); STATE.logoLoop = nil end
 	if STATE.tabConns then for _, c in ipairs(STATE.tabConns) do pcall(function() c:Disconnect() end) end end
 	if STATE.dragConns then for _, c in ipairs(STATE.dragConns) do pcall(function() c:Disconnect() end) end end
 	if STATE.customControls then for _, c in ipairs(STATE.customControls) do pcall(function() c:Destroy() end) end end
@@ -119,16 +119,193 @@ local EXECUTOR_NAME = detectExecutor()
 -- Slim, tall default. Menu tab has size adjuster just in case.
 local DEFAULT_W, DEFAULT_H = 720, 620
 
+-- =========================
+-- GAME DETECT + LAUNCHER (pick before hub opens)
+-- =========================
+local GAME_MODES = {
+	{ id = "RobRunners", name = "ROB RUNNERS", sub = "Full Rob Runners mode (current script)", placeIds = {[139717965046492] = true}, keywords = {"rob runner", "robrunner", "rob-runner"} },
+	{ id = "Universal",  name = "Universal",    sub = "Same features for any game (copy mode)", placeIds = {}, keywords = {} },
+}
+
+local function detectGameMode()
+	local pid = game.PlaceId
+	local gname = ""
+	pcall(function() gname = game:GetService("MarketplaceService"):GetProductInfo(pid).Name or "" end)
+	local lower = string.lower(tostring(gname))
+	for _, m in ipairs(GAME_MODES) do
+		if m.placeIds[pid] then return m.id, gname end
+		for _, kw in ipairs(m.keywords) do
+			if string.find(lower, kw, 1, true) then return m.id, gname end
+		end
+	end
+	return "Universal", gname
+end
+
+local detectedModeId, detectedGameName = detectGameMode()
+STATE.detectedGameName = detectedGameName
+STATE.detectedModeId = detectedModeId
+
+local function showGamePicker()
+	local parent = gethui and gethui() or game:GetService("CoreGui")
+	local old = parent:FindFirstChild("SoyHubGamePicker")
+	if old then pcall(function() old:Destroy() end) end
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "SoyHubGamePicker"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = parent
+
+	local frame = Instance.new("Frame")
+	frame.Name = "Main"
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.fromScale(0.5, 0.5)
+	frame.Size = UDim2.fromOffset(430, 340)
+	frame.BackgroundColor3 = Color3.fromRGB(10, 16, 13)
+	frame.BorderSizePixel = 0
+	frame.Parent = gui
+	local corner = Instance.new("UICorner") corner.CornerRadius = UDim.new(0, 8) corner.Parent = frame
+	local stroke = Instance.new("UIStroke") stroke.Color = Color3.fromRGB(92,255,138) stroke.Thickness = 1.2 stroke.Parent = frame
+
+	local grad = Instance.new("UIGradient")
+	grad.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(14, 24, 18)), ColorSequenceKeypoint.new(1, Color3.fromRGB(8, 14, 11)) })
+	grad.Rotation = 25
+	grad.Parent = frame
+
+	local title = Instance.new("TextLabel")
+	title.BackgroundTransparency = 1
+	title.Position = UDim2.fromOffset(20, 18)
+	title.Size = UDim2.new(1, -40, 0, 28)
+	title.Font = Enum.Font.Code
+	title.TextSize = 22
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextColor3 = Color3.fromRGB(220,255,228)
+	title.Text = "SOYHUB"
+	title.Parent = frame
+
+	local sub = Instance.new("TextLabel")
+	sub.BackgroundTransparency = 1
+	sub.Position = UDim2.fromOffset(20, 48)
+	sub.Size = UDim2.new(1, -40, 0, 18)
+	sub.Font = Enum.Font.Code
+	sub.TextSize = 11
+	sub.TextXAlignment = Enum.TextXAlignment.Left
+	sub.TextColor3 = Color3.fromRGB(120, 190, 145)
+	sub.Text = "select a game mode  |  " .. string.lower(EXECUTOR_NAME)
+	sub.Parent = frame
+
+	local detected = Instance.new("TextLabel")
+	detected.BackgroundTransparency = 1
+	detected.Position = UDim2.fromOffset(20, 72)
+	detected.Size = UDim2.new(1, -40, 0, 18)
+	detected.Font = Enum.Font.Code
+	detected.TextSize = 10
+	detected.TextXAlignment = Enum.TextXAlignment.Left
+	detected.TextColor3 = Color3.fromRGB(92,255,138)
+	local gLabel = (detectedGameName ~= "" and detectedGameName) or ("Place " .. tostring(game.PlaceId))
+	detected.Text = "detected: " .. gLabel .. "  ->  " .. ((detectedModeId == "RobRunners") and "ROB RUNNERS" or "Universal")
+	detected.Parent = frame
+
+	local list = Instance.new("Frame")
+	list.BackgroundTransparency = 1
+	list.Position = UDim2.fromOffset(20, 102)
+	list.Size = UDim2.new(1, -40, 0, 150)
+	list.Parent = frame
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 10)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = list
+
+	local selected = nil
+	local bindable = Instance.new("BindableEvent")
+
+	for i, mode in ipairs(GAME_MODES) do
+		local btn = Instance.new("TextButton")
+		btn.Name = "Mode_" .. mode.id
+		btn.AutoButtonColor = false
+		btn.BackgroundColor3 = (mode.id == detectedModeId) and Color3.fromRGB(18, 38, 27) or Color3.fromRGB(14, 24, 19)
+		btn.Size = UDim2.new(1, 0, 0, 52)
+		btn.Text = ""
+		btn.LayoutOrder = i
+		btn.Parent = list
+		local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0, 6) c.Parent = btn
+		local st = Instance.new("UIStroke")
+		st.Color = (mode.id == detectedModeId) and Color3.fromRGB(92,255,138) or Color3.fromRGB(45, 80, 58)
+		st.Thickness = 1
+		st.Parent = btn
+
+		local t = Instance.new("TextLabel")
+		t.BackgroundTransparency = 1
+		t.Position = UDim2.fromOffset(14, 8)
+		t.Size = UDim2.new(1, -20, 0, 18)
+		t.Font = Enum.Font.Code
+		t.TextSize = 14
+		t.TextXAlignment = Enum.TextXAlignment.Left
+		t.TextColor3 = Color3.fromRGB(220,255,228)
+		t.Text = mode.name .. ((mode.id == detectedModeId) and "  (detected)" or "")
+		t.Parent = btn
+
+		local d = Instance.new("TextLabel")
+		d.BackgroundTransparency = 1
+		d.Position = UDim2.fromOffset(14, 28)
+		d.Size = UDim2.new(1, -20, 0, 14)
+		d.Font = Enum.Font.Code
+		d.TextSize = 10
+		d.TextXAlignment = Enum.TextXAlignment.Left
+		d.TextColor3 = Color3.fromRGB(120, 180, 140)
+		d.Text = mode.sub
+		d.Parent = btn
+
+		btn.MouseButton1Click:Connect(function()
+			selected = mode.id
+			bindable:Fire(mode.id)
+		end)
+	end
+
+	local coming = Instance.new("TextLabel")
+	coming.BackgroundTransparency = 1
+	coming.Position = UDim2.fromOffset(20, 266)
+	coming.Size = UDim2.new(1, -40, 0, 18)
+	coming.Font = Enum.Font.Code
+	coming.TextSize = 11
+	coming.TextXAlignment = Enum.TextXAlignment.Center
+	coming.TextColor3 = Color3.fromRGB(92,255,138)
+	coming.Text = "More games coming soon..."
+	coming.Parent = frame
+
+	local hint = Instance.new("TextLabel")
+	hint.BackgroundTransparency = 1
+	hint.Position = UDim2.fromOffset(20, 292)
+	hint.Size = UDim2.new(1, -40, 0, 34)
+	hint.Font = Enum.Font.Code
+	hint.TextSize = 9
+	hint.TextWrapped = true
+	hint.TextXAlignment = Enum.TextXAlignment.Center
+	hint.TextColor3 = Color3.fromRGB(100, 150, 118)
+	hint.Text = "Pick ROB RUNNERS for the full rob runners config. Universal is the same feature set for other games."
+	hint.Parent = frame
+
+	local picked = bindable.Event:Wait()
+	pcall(function() gui:Destroy() end)
+	return picked
+end
+
+local selectedModeId = showGamePicker()
+STATE.gameMode = selectedModeId
+local selectedModeName = (selectedModeId == "RobRunners") and "ROB RUNNERS" or "Universal"
+
 local Window = MacLib:Window({
-	Title = "SOYHUB UNIVERSAL",
-	Subtitle = string.lower(EXECUTOR_NAME) .. "  |  ready",
+	Title = (selectedModeId == "RobRunners") and "SOYHUB - ROB RUNNERS" or "SOYHUB - UNIVERSAL",
+	Subtitle = string.lower(EXECUTOR_NAME) .. "  |  " .. string.lower(selectedModeName) .. "  |  ready",
 	Size = UDim2.fromOffset(DEFAULT_W, DEFAULT_H),
 	DragStyle = 1,
 	DisabledWindowControls = {},
-	ShowUserInfo = true,
+	ShowUserInfo = false,
 	Keybind = Enum.KeyCode.RightControl,
 	AcrylicBlur = false, -- NEVER enable (camera spaz in this game)
 })
+pcall(function() Window:SetUserInfoState(false) end)
 STATE.window = Window
 
 -- (global settings moved to Menu tab)
@@ -431,7 +608,8 @@ local tabIcons = {
 	HVH = "rbxassetid://7734056608",           -- shield
 	Misc = "rbxassetid://7733799795",          -- gamepad
 	Menu = "rbxassetid://7733919105",          -- calculator
-	Settings = "rbxassetid://7734053495",      -- settings/cogwheel
+	Settings = "rbxassetid://7734053495",      -- settings/cogwheell
+	Colors = "rbxassetid://7733984995",         -- paintbrush
 }
 
 -- icon library used for feature rows (same Lucide pack)
@@ -1069,6 +1247,7 @@ local function enforceDropdownChecks(base)
 end
 
 local optionKinds = { Toggle = true, Dropdown = true, Slider = true, Button = true, Colorpicker = true, Keybind = true }
+local normalizeSpacing
 local function normalizeElementLayout(base)
 	-- single pass: padding, centered text, row alignment, sharp dividers
 	for _, d in ipairs(base:GetDescendants()) do
@@ -1118,8 +1297,8 @@ local function normalizeElementLayout(base)
 			if badge then
 				setIfChanged(badge, "AnchorPoint", Vector2.new(1, 0.5))
 				setIfChanged(badge, "Position", UDim2.new(1, -36, 0.5, 0))
-				setIfChanged(badge, "Size", UDim2.fromOffset(48, 18))
-				setIfChanged(badge, "TextSize", 10)
+				setIfChanged(badge, "Size", UDim2.fromOffset(54, 18))
+				setIfChanged(badge, "TextSize", 9)
 			end
 			if sw and sw:IsA("GuiObject") then
 				setIfChanged(sw, "AnchorPoint", Vector2.new(1, 0.5))
@@ -1180,6 +1359,47 @@ local function normalizeElementLayout(base)
 			end
 		end
 	end
+	normalizeSpacing(base)
+end
+
+function normalizeSpacing(root)
+	local base = getBase()
+	local scrolling = base and base:FindFirstChild("Content")
+		and base.Content:FindFirstChild("Elements")
+		and base.Content.Elements:FindFirstChild("ElementsScrolling")
+	if not scrolling then return end
+	local function applyTo(o)
+		if (o.Name == "ElementsScrollingUIPadding" or (o.Name == "UIPadding" and o.Parent and o.Parent.Name == "ElementsScrolling")) and o:IsA("UIPadding") then
+			setIfChanged(o, "PaddingLeft", UDim.new(0, 12))
+			setIfChanged(o, "PaddingRight", UDim.new(0, 12))
+			setIfChanged(o, "PaddingTop", UDim.new(0, 12))
+			setIfChanged(o, "PaddingBottom", UDim.new(0, 16))
+		elseif (o.Name == "ElementsScrollingUIListLayout" or (o.Name == "UIListLayout" and o.Parent and o.Parent.Name == "ElementsScrolling")) and o:IsA("UIListLayout") then
+			setIfChanged(o, "Padding", UDim.new(0, 16))
+		elseif ((o.Name == "LeftUIListLayout" or o.Name == "RightUIListLayout") or (o:IsA("UIListLayout") and o.Parent and (o.Parent.Name == "Left" or o.Parent.Name == "Right"))) and o:IsA("UIListLayout") then
+			setIfChanged(o, "Padding", UDim.new(0, 18))
+		elseif o.Name == "SectionUIPadding" and o:IsA("UIPadding") then
+			setIfChanged(o, "PaddingLeft", UDim.new(0, 10))
+			setIfChanged(o, "PaddingRight", UDim.new(0, 10))
+			setIfChanged(o, "PaddingTop", UDim.new(0, 16))
+			setIfChanged(o, "PaddingBottom", UDim.new(0, 16))
+		elseif o.Name == "SectionUIListLayout" and o:IsA("UIListLayout") then
+			setIfChanged(o, "Padding", UDim.new(0, 8))
+		elseif o:IsA("UIPadding") and o.Parent and o.Parent.Name == "Header" then
+			setIfChanged(o, "PaddingBottom", UDim.new(0, 8))
+		end
+	end
+	if root == base or root == scrolling then
+		-- apply to scrolling's own direct padding/layout too
+		local sp = scrolling:FindFirstChildOfClass("UIPadding")
+		if sp then applyTo(sp) end
+		local sl = scrolling:FindFirstChildOfClass("UIListLayout")
+		if sl then applyTo(sl) end
+		for _, d in ipairs(scrolling:GetDescendants()) do applyTo(d) end
+	else
+		applyTo(root)
+		for _, d in ipairs(root:GetDescendants()) do applyTo(d) end
+	end
 end
 
 -- Sharp straight-line "Super S" graffiti mark (6 angular strokes, no pixel blocks / no box)
@@ -1217,12 +1437,15 @@ local function ensureSuperSLogo(sidebar)
 	if not sidebar then return end
 	local sg = sidebar:FindFirstChild("SidebarGroup")
 	local ui = sg and sg:FindFirstChild("UserInfo")
-	if ui and ui.Visible then ui.Visible = false end
+	if ui then ui.Visible = false end
 	local tabs = sg and sg:FindFirstChild("TabSwitchers")
 	local sw = sidebar.AbsoluteSize.X
-	local logoW = math.clamp(math.floor(sw * 0.66), 120, 172)
-	local logoH = math.floor(logoW * 0.78)
-	local thick = math.max(6, math.floor(logoW * 0.075))
+	local baseW = math.clamp(math.floor(sw * 0.66), 120, 172)
+	-- hold the logo at the biggest size the old pulse reached, standing still and slightly crooked
+	local stillScale = 1.032
+	local logoW = math.floor(baseW * stillScale + 0.5)
+	local logoH = math.floor(baseW * 0.78 * stillScale + 0.5)
+	local thick = math.max(6, math.floor(baseW * 0.075 * stillScale + 0.5))
 	local host = sg or sidebar
 	local logo = host:FindFirstChild("SoyHubBrandS")
 	if logo and logo:GetAttribute("Pattern") ~= "line6" then pcall(function() logo:Destroy() end); logo = nil end
@@ -1238,35 +1461,8 @@ local function ensureSuperSLogo(sidebar)
 	end
 	STATE.superSLogoInfo = { w = logoW, h = logoH, thick = thick }
 	layoutSuperS(logo, logoW, logoH, thick, "SoyHubBrandSStroke")
-	-- gentle rock + pulse (small, smooth)
-	if STATE.logoLoop and STATE.logoLoop.Connected == false then STATE.logoLoop = nil end
-	if not STATE.logoLoop then
-		local lastLogoPulse = 0
-		STATE.logoLoop = RunService.Heartbeat:Connect(function()
-			local now = os.clock()
-			if now - lastLogoPulse < 0.033 then return end
-			lastLogoPulse = now
-			local b = getBase()
-			local host = b and b:FindFirstChild("Sidebar") and b.Sidebar:FindFirstChild("SidebarGroup")
-			local mark = host and host:FindFirstChild("SoyHubBrandS")
-			if not mark or not mark.Parent then return end
-			local info = STATE.superSLogoInfo or { w = 154, h = 120, thick = 11 }
-			local t = now * 1.6
-			mark.Rotation = math.sin(t) * 3.2
-			local sc = 1 + 0.032 * math.sin(t * 1.35 + 0.6)
-			for i, seg in ipairs(superSStrokes) do
-				local line = mark:FindFirstChild("SoyHubBrandSStroke" .. i)
-				if line then
-					local x1, y1, x2, y2 = seg[1] * info.w, seg[2] * info.h, seg[3] * info.w, seg[4] * info.h
-					local dx, dy = x2 - x1, y2 - y1
-					local len = math.sqrt(dx * dx + dy * dy)
-					line.Size = UDim2.fromOffset((len + info.thick * 0.55) * sc, info.thick * sc)
-					line.Position = UDim2.fromOffset(info.w * 0.5 + ((x1 + x2) * 0.5 - info.w * 0.5) * sc,
-						info.h * 0.5 + ((y1 + y2) * 0.5 - info.h * 0.5) * sc)
-				end
-			end
-		end)
-	end
+	-- static crooked tilt, no animation loop
+	setIfChanged(logo, "Rotation", -9)
 	setIfChanged(logo, "Size", UDim2.fromOffset(logoW, logoH))
 	setIfChanged(logo, "Position", UDim2.new(0.5, 0, 1, -(logoH * 0.5 + 24)))
 	if tabs then setIfChanged(tabs, "Size", UDim2.new(1, 0, 1, -(logoH + 48))) end
@@ -1325,6 +1521,9 @@ local function applyAppearance()
 		end
 		-- remove Maclib global-settings gear (moved to Menu tab) and its shadowy overlay bits
 		if d.Name == "GlobalSettingsButton" and d:IsA("GuiObject") then
+			d.Visible = false
+		end
+		if d.Name == "UserInfo" and d:IsA("GuiObject") then
 			d.Visible = false
 		end
 		if d:IsA("GuiObject") and (d.Name == "AcrylicOverlay" or d.Name == "AcrylicShadow" or d.Name == "Shadow" or d.Name == "DropShadow") then
@@ -1482,6 +1681,7 @@ local function applyAppearance()
 			styleObject(d, base)
 		end
 		normalizeElementLayout(base)
+		normalizeSpacing(base)
 	end
 
 	local glow = ensureGlow()
@@ -2308,7 +2508,12 @@ OPTS.chamsFillVisible = OPTS.chamsFillVisible or Color3.fromRGB(80,180,255)
 OPTS.chamsFillHidden = OPTS.chamsFillHidden or Color3.fromRGB(255,90,90)
 OPTS.chamsOutlineVisible = OPTS.chamsOutlineVisible or Color3.fromRGB(255,255,255)
 OPTS.chamsOutlineHidden = OPTS.chamsOutlineHidden or Color3.fromRGB(255,200,120)
-OPTS.lootTextColor = OPTS.lootTextColor or Color3.fromRGB(120,255,120)
+OPTS.lootTextColor = OPTS.lootTextColor or Color3.fromRGB(255, 210, 90)
+OPTS.lootChamColorVisible = OPTS.lootChamColorVisible or Color3.fromRGB(255, 210, 90)
+OPTS.lootChamColorHidden = OPTS.lootChamColorHidden or Color3.fromRGB(255, 120, 120)
+OPTS.lootChamTransparency = (OPTS.lootChamTransparency ~= nil) and OPTS.lootChamTransparency or 0.45
+OPTS.lootChams = OPTS.lootChams == true
+OPTS.lootShowAll = OPTS.lootShowAll == true
 OPTS.worldAccentColor = OPTS.worldAccentColor or Color3.fromRGB(92,255,138)
 
 menuLeft:Colorpicker({
@@ -2322,6 +2527,7 @@ menuLeft:Colorpicker({
 }, "AccentColor")
 
 menuLeft:Header({ Text = "menu" })
+menuLeft:Paragraph({ Header = "game mode", Body = "Mode: " .. tostring(STATE.gameMode or "Universal") .. "  |  Detected: " .. tostring(STATE.detectedGameName or "Unknown") .. "\nMore games coming soon." })
 menuLeft:Paragraph({ Header = "layout", Body = "Slim, sharp, fixed by default. Use size controls if you need it bigger/smaller." })
 
 menuLeft:Slider({
@@ -2457,13 +2663,6 @@ menuRight:Toggle({
 		Window:SetNotificationsState(v)
 	end,
 }, "MenuNotifications")
-menuRight:Toggle({
-	Name = "Show User Info",
-	Default = Window:GetUserInfoState(),
-	Callback = function(v)
-		Window:SetUserInfoState(v)
-	end,
-}, "MenuShowUserInfo")
 
 menuRight:Slider({
 	Name = "Anim Speed",
@@ -2865,7 +3064,6 @@ modeTitle.Parent = modeFrame
 local modeBtns = {}
 local modeOptions = {
 	{ key = "Toggle", text = "TOGGLE" },
-	{ key = "Press",  text = "ON PRESS" },
 	{ key = "Hold",   text = "HOLD" },
 	{ key = "Always", text = "ALWAYS" },
 }
@@ -2897,9 +3095,8 @@ for _, q in ipairs(quickDefs) do
 	modeQuick[q.key] = roundedBtn("BindBtn_" .. q.key, q.text, q.x, 78, q.w, 20)
 end
 
-local modeUnbindBtn = roundedBtn("BindBtn_Unbind", "UNBIND", 8, 102, 88, 18)
-local modeDisableBtn = roundedBtn("BindBtn_Disable", "DISABLE", 100, 102, 88, 18)
-for _, b in ipairs({modeUnbindBtn, modeDisableBtn}) do
+local modeUnbindBtn = roundedBtn("BindBtn_Unbind", "UNBIND", 8, 102, 180, 18)
+for _, b in ipairs({modeUnbindBtn}) do
 	b.TextSize = 9
 	pcall(function() b.BackgroundColor3 = Color3.fromRGB(58, 22, 24) end)
 	b.TextColor3 = Color3.fromRGB(255, 170, 170)
@@ -2979,9 +3176,8 @@ end
 
 function formatBadge(f)
 	if f.mode == "Always" then return "ON" end
-	local prefix = (f.mode == "Hold" and "H") or (f.mode == "Press" and "P") or "T"
-	if not f.key then return prefix end
-	return prefix .. ":" .. keyLabel(f.key)
+	if not f.key then return "NONE" end
+	return keyLabel(f.key)
 end
 
 local function formatFeatureName(f)
@@ -3054,7 +3250,12 @@ function updateModeMenuText()
 	pcall(function() modeSep.BackgroundColor3 = appearance.dim or Color3.fromRGB(110,160,125) end)
 	pcall(function() modeLink.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
 	modeStroke.Color = (UI_PRESETS[appearance.uiPreset] and UI_PRESETS[appearance.uiPreset].strokeTint) or appearance.accent
-	if bindingMode then modeStatus.Text = "press any key or LMB / RMB / MMB..." else modeStatus.Text = "" end
+	if bindingMode then
+		modeStatus.Text = "press any key or LMB / RMB / MMB..."
+	else
+		local modeNames = { Toggle = "TOGGLE", Hold = "HOLD", Always = "ALWAYS" }
+		modeStatus.Text = "mode: " .. (modeNames[f.mode] or tostring(f.mode))
+	end
 end
 STATE.styleModeMenu = updateModeMenuText
 
@@ -3163,8 +3364,8 @@ function startRebind(f)
 			or input.UserInputType == Enum.UserInputType.MouseButton2
 			or input.UserInputType == Enum.UserInputType.MouseButton3
 		if not isKey and not isMouse then return end
-		-- ignore the click that opened KEY/MOUSE binding mode
-		if isMouse and os.clock() < modeArmedAt then return end
+		-- ignore only the initial left click that opened KEY/MOUSE binding mode
+		if input.UserInputType == Enum.UserInputType.MouseButton1 and os.clock() < modeArmedAt then return end
 		if isKey and input.KeyCode == Enum.KeyCode.Escape then
 			-- Escape is reserved: never bind it, completely unbind this feature instead
 			f.key = nil
@@ -3192,6 +3393,9 @@ end
 
 function setFeatureMode(f, key)
 	if not f then return end
+	local validModes = { Toggle = true, Press = true, Hold = true, Always = true }
+	local validQuick = { Key = true, LMB = true, RMB = true, MMB = true }
+	if not validModes[key] and not validQuick[key] then return end
 	if key == "Key" then
 		startRebind(f)
 		return
@@ -3204,9 +3408,15 @@ function setFeatureMode(f, key)
 	else
 		f.mode = key
 		modeStatus.Text = "mode: " .. key
-		if key ~= "Toggle" then
+		if key == "Hold" or key == "Press" then
 			f.state = false
+			f.held = false
+			f.pressUntil = 0
 			pcall(function() if f.toggleObj then f.toggleObj:UpdateState(false) end end)
+		elseif key == "Toggle" then
+			-- keep current state
+		elseif key == "Always" then
+			f.state = true
 		end
 	end
 	bindingMode = false
@@ -3237,10 +3447,10 @@ modeUnbindBtn.MouseButton1Click:Connect(function()
 	local f = openFeature
 	if not f then return end
 	f.key = nil
-	f.mode = "Toggle"
 	f.held = false
 	f.state = false
 	f.pressUntil = 0
+	if f.mode == "Always" then f.mode = "Toggle" end
 	pcall(function() if f.toggleObj then f.toggleObj:UpdateState(false) end end)
 	bindingMode = false
 	if bindConn then bindConn:Disconnect(); bindConn = nil end
@@ -3250,20 +3460,7 @@ modeUnbindBtn.MouseButton1Click:Connect(function()
 	modeStatus.Text = "unbinded"
 end)
 
-modeDisableBtn.MouseButton1Click:Connect(function()
-	local f = openFeature
-	if not f then return end
-	f.state = false
-	f.held = false
-	f.pressUntil = 0
-	pcall(function() if f.toggleObj then f.toggleObj:UpdateState(false) end end)
-	bindingMode = false
-	if bindConn then bindConn:Disconnect(); bindConn = nil end
-	syncFeature(f)
-	refreshFeatureDisplay(f)
-	updateModeMenuText()
-	modeStatus.Text = "disabled"
-end)
+
 
 STATE.debugControllers = {
 	startRebind = startRebind,
@@ -3274,6 +3471,8 @@ STATE.debugControllers = {
 	computeActive = computeActive,
 	refreshFeatureDisplay = refreshFeatureDisplay,
 	keyLabel = keyLabel,
+	hitTestFeature = hitTestFeature,
+	formatBadge = formatBadge,
 }
 
 -- global bind handling: Toggle / Press / Hold for keyboard and LMB / RMB / MMB
@@ -3284,38 +3483,66 @@ function matchesInput(f, input)
 	end
 	return input.UserInputType == f.key
 end
-registerCleanup(UserInputService.InputBegan:Connect(function(input, gpe)
-	if activePanic then return end
-	-- Roblox GUI does not deliver MouseButton2 to GuiObject.InputBegan; hit-test badges/rows here
-	if input.UserInputType == Enum.UserInputType.MouseButton2 and not bindingMode then
-		local pos = input.Position
-		for _, f in ipairs(featureOrder) do
-			local fr = f.frame
-			if fr and fr.Visible and not f.noBind then
-				local ap, as = fr.AbsolutePosition, fr.AbsoluteSize
-				if pos.X >= ap.X and pos.X <= ap.X + as.X + 30 and pos.Y >= ap.Y and pos.Y <= ap.Y + as.Y then
-					openModeMenu(f, pos, fr)
-					return
+local function isRendered(gui, root)
+	if not gui or not gui:IsA("GuiObject") then return false end
+	local cur = gui
+	while cur and cur ~= root do
+		if not cur.Visible then return false end
+		local sz = cur.AbsoluteSize
+		if sz.X <= 0 or sz.Y <= 0 then return false end
+		cur = cur.Parent
+	end
+	return cur == root
+end
+
+local function hitTestFeature(pos)
+	local base = getBase()
+	local best, bestScore = nil, math.huge
+	for _, f in ipairs(featureOrder) do
+		local fr = f.frame
+		if fr and not f.noBind and isRendered(fr, base) then
+			local ap, as = fr.AbsolutePosition, fr.AbsoluteSize
+			if pos.X >= ap.X and pos.X <= ap.X + as.X + 30 and pos.Y >= ap.Y and pos.Y <= ap.Y + as.Y then
+				-- only accept points not clipped out by a scroll frame
+				local clipped = false
+				local cur = fr.Parent
+				while cur and cur ~= base do
+					if cur:IsA("ScrollingFrame") then
+						local cp, cs = cur.AbsolutePosition, cur.AbsoluteSize
+						if pos.X < cp.X or pos.X > cp.X + cs.X or pos.Y < cp.Y or pos.Y > cp.Y + cs.Y then
+							clipped = true
+							break
+						end
+					end
+					cur = cur.Parent
+				end
+				if not clipped then
+					local badge = fr:FindFirstChild("SoyHubBindBadge")
+					local bc = badge and (badge.AbsolutePosition + badge.AbsoluteSize / 2)
+						or Vector2.new(ap.X + as.X - 20, ap.Y + as.Y / 2)
+					local score = (pos - bc).Magnitude
+					if score < bestScore then bestScore = score; best = f end
 				end
 			end
 		end
 	end
+	return best
+end
+
+if STATE.debugControllers then
+	STATE.debugControllers.hitTestFeature = hitTestFeature
+	STATE.debugControllers.formatBadge = formatBadge
+end
+
+registerCleanup(UserInputService.InputBegan:Connect(function(input, gpe)
+	if activePanic then return end
+	-- bindings open only from the bind badge button (see registerFeature)
 	if gpe or bindingMode then return end
 	local isKey = input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown
 	local isMouse = input.UserInputType == Enum.UserInputType.MouseButton1
 		or input.UserInputType == Enum.UserInputType.MouseButton2
 		or input.UserInputType == Enum.UserInputType.MouseButton3
 	if not isKey and not isMouse then return end
-	if modeFrame.Visible and not bindingMode and not STATE.syntheticMouse1 and (os.clock() - modeOpenedAt) > 0.05 then
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.MouseButton2
-			or input.UserInputType == Enum.UserInputType.MouseButton3 then
-			local ap, as = modeFrame.AbsolutePosition, modeFrame.AbsoluteSize
-			local p = input.Position
-			local insidePopup = p.X >= ap.X and p.X <= ap.X + as.X and p.Y >= ap.Y and p.Y <= ap.Y + as.Y
-			if not insidePopup then STATE.closeModeMenu() end
-		end
-	end
 	if isMouse and (inMenuArea(input.Position) or STATE.syntheticMouse1) then return end
 	for _, f in ipairs(featureOrder) do
 		if matchesInput(f, input) then
@@ -3331,8 +3558,19 @@ registerCleanup(UserInputService.InputBegan:Connect(function(input, gpe)
 	end
 end))
 
--- close popup on outside click (right or left)
--- (outside-click close handled in main input handler)
+-- close popup immediately on any mouse press outside it (including clicks consumed by GUI/game)
+registerCleanup(UserInputService.InputBegan:Connect(function(input)
+	if not modeFrame.Visible or bindingMode then return end
+	local ut = input.UserInputType
+	if ut ~= Enum.UserInputType.MouseButton1
+		and ut ~= Enum.UserInputType.MouseButton2
+		and ut ~= Enum.UserInputType.MouseButton3 then return end
+	local ap, as = modeFrame.AbsolutePosition, modeFrame.AbsoluteSize
+	local p = input.Position
+	if p.X < ap.X or p.X > ap.X + as.X or p.Y < ap.Y or p.Y > ap.Y + as.Y then
+		STATE.closeModeMenu()
+	end
+end))
 
 function registerFeature(id, cfg)
 	if FEATURES[id] then return FEATURES[id] end
@@ -3363,8 +3601,31 @@ function registerFeature(id, cfg)
 		Name = formatFeatureName(f),
 		Default = f.state,
 		Callback = function(v)
-			f.state = v
-			if f.mode == "Toggle" then syncFeature(f) end
+			f.state = v == true
+			-- manual switch should always win: turning OFF disables regardless of mode/bind
+			if f.mode ~= "Always" then
+				if f.state == false then
+					f.held = false
+					f.pressUntil = 0
+					f.active = false
+					if f.cfg.apply then pcall(f.cfg.apply, false, f) end
+					refreshFeatureDisplay(f)
+				else
+					-- turning ON manually
+					if f.mode == "Toggle" then
+						f.active = true
+						if f.cfg.apply then pcall(f.cfg.apply, true, f) end
+						refreshFeatureDisplay(f)
+					else
+						-- Hold/Press: keep mode/key; let sync decide (key may already be held)
+						f.active = computeActive(f)
+						if f.cfg.apply then pcall(f.cfg.apply, f.active, f) end
+						refreshFeatureDisplay(f)
+					end
+				end
+			else
+				syncFeature(f)
+			end
 		end,
 	}, id .. "_Feature")
 	f.toggleObj = toggleObj
@@ -3410,8 +3671,8 @@ function registerFeature(id, cfg)
 		local badge = Instance.new("TextButton")
 		badge.Name = "SoyHubBindBadge"
 		badge.AnchorPoint = Vector2.new(1, 0.5)
-		badge.Position = UDim2.new(1, -34, 0.5, 0)
-		badge.Size = UDim2.fromOffset(46, 17)
+		badge.Position = UDim2.new(1, -36, 0.5, 0)
+		badge.Size = UDim2.fromOffset(54, 18)
 		pcall(function() badge.BackgroundColor3 = appearance.input or Color3.fromRGB(16,30,22) end)
 		badge.BackgroundTransparency = 0
 		badge.BorderSizePixel = 0
@@ -3431,18 +3692,8 @@ function registerFeature(id, cfg)
 		bStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 		bStroke.Parent = badge
 
-		registerCleanup(frame.InputBegan:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton2 then
-				openModeMenu(f, input.Position, frame)
-			end
-		end))
-		registerCleanup(badge.InputBegan:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton2 then
-				openModeMenu(f, input.Position, frame)
-			end
-		end))
 		registerCleanup(badge.MouseButton1Click:Connect(function()
-			openModeMenu(f, badge.AbsolutePosition, frame)
+			openModeMenu(f, badge.AbsolutePosition + badge.AbsoluteSize/2, frame)
 		end))
 		end
 	end
@@ -3482,7 +3733,6 @@ OPTS = {
 	killAuraRadius = 18,
 	triggerDelay = 45,
 	triggerMode = "Hold",
-	triggerPart = "Any",
 	speedValue = 32,
 	cframeSpeed = false,
 	flySpeed = 55,
@@ -3958,7 +4208,7 @@ local combatLeft = makeSection("CombatAim", "Left")
 local combatRight = makeSection("CombatAim", "Right")
 
 makeHeader(combatLeft, "aim & trigger")
-makeHint(combatLeft, "controls", "Right-click any badge for TOGGLE / ON PRESS / HOLD / ALWAYS + LMB / RMB / MMB binds.")
+makeHint(combatLeft, "controls", "Click the NONE/key box next to a feature to set TOGGLE / HOLD / ALWAYS and bind a key or mouse button.")
 
 registerFeature("Aimbot / Aimlock", {
 	name = "Aimbot", section = combatLeft, icon = ICON.aim,
@@ -4090,9 +4340,7 @@ registerFeature("Triggerbot", {
 			local hum = model and model:FindFirstChildOfClass("Humanoid")
 			local plr = model and Players:GetPlayerFromCharacter(model)
 			if plr and not isFriendly(plr) and hum and hum.Health > 0 then
-				if OPTS.triggerPart == "Any" or hit.Instance.Name == OPTS.triggerPart then
-					onTarget = true
-				end
+				onTarget = true
 			end
 		end
 		if not onTarget then
@@ -4233,7 +4481,7 @@ makeHeader(combatRight, "aiming & filters")
 
 registerFeature("FOV Circle", {
 	name = "FOV Circle", section = combatRight, icon = ICON.fov,
-	mode = "Toggle", default = OPTS.fovVisible,
+	mode = "Toggle", default = false,
 	apply = function(on) if not on then hideDrawGroup("FOV") end end,
 	tick = function(dt, f)
 		local circle = getDraw("FOV", "main", "Circle")
@@ -4257,16 +4505,10 @@ combatRight:Slider({
 }, "FovRadius")
 
 combatRight:Dropdown({
-	Name = "Target Bone", Search = false, Multi = false, Required = true,
+	Name = "Target Bone (Aim + Silent)", Search = false, Multi = false, Required = true,
 	Options = { "Head", "Torso", "HumanoidRootPart", "Closest Part", "Random" }, Default = 1,
 	Callback = function(v) OPTS.aimBone = v end,
 }, "TargetBone")
-
-combatRight:Dropdown({
-	Name = "Hitbox Filter", Search = false, Multi = false, Required = true,
-	Options = { "Any", "Head", "UpperTorso", "HumanoidRootPart" }, Default = 1,
-	Callback = function(v) OPTS.triggerPart = v end,
-}, "TriggerHitboxFilter")
 
 combatRight:Slider({
 	Name = "Smoothness", Default = OPTS.smoothness, Minimum = 0, Maximum = 0.95,
@@ -5666,7 +5908,7 @@ local function aaPitchAngle()
 	if m == "Forward" then return math.rad(0) end
 	return 0
 end
-OPTS.aaShowLocal = true
+OPTS.aaShowLocal = false
 registerFeature("Anti-Aim", {
 	name = "Anti-Aim", section = hvhLeft, icon = ICON.anti,
 	mode = "Toggle",
@@ -5891,7 +6133,7 @@ makeHint(miscLeft, "utility", "Universal automation + game-specific ROB RUNNER r
 
 registerFeature("Instant Interact", {
 	name = "Fast Interact", section = miscLeft, icon = ICON.interact,
-	mode = "Always",
+	mode = "Toggle",
 	apply = function(on)
 		if on then
 			for _, p in ipairs(Workspace:GetDescendants()) do
@@ -5921,7 +6163,7 @@ registerFeature("Instant Interact", {
 
 registerFeature("Auto-Rob / Auto-Drill", {
 	name = "Auto-Rob", section = miscLeft, icon = ICON.auto,
-	mode = "Always",
+	mode = "Toggle",
 	tick = function(dt, f)
 		local now = os.clock()
 		if now - (OPTS.lastAutoRob or 0) < 0.25 then return end
@@ -5963,7 +6205,7 @@ registerFeature("Remote Loot / Vacuum", {
 
 registerFeature("Auto-Sell / Remote Fence", {
 	name = "Auto-Sell", section = miscLeft, icon = ICON.money,
-	mode = "Always",
+	mode = "Toggle",
 	tick = function(dt, f)
 		local now = os.clock()
 		if now - (OPTS.lastSell or 0) < 1.0 then return end
@@ -6599,11 +6841,52 @@ local function ensureCustomControls()
 	minBtn.MouseButton1Click:Connect(function()
 		local newState = not Window:GetState()
 		Window:SetState(newState)
+		if not newState then
+			pcall(closeModeMenu)
+			pcall(function()
+				local b = getBase()
+				if b then
+					for _, d in ipairs(b:GetDescendants()) do
+						if d:IsA("ScrollingFrame") and d.Name == "DropdownOptions" then d.Visible = false end
+						if d:IsA("Frame") and d.Name == "Dropdown" then
+							local opts = d:FindFirstChild("DropdownOptions")
+							if opts then opts.Visible = false end
+						end
+					end
+				end
+			end)
+		end
 		applyAppearance()
 	end)
 
 	STATE.customControls = { closeBtn, minBtn }
 end
+
+-- close bind popup and dropdown option lists when menu is hidden (minimize/keybind)
+task.spawn(function()
+	local lastState = nil
+	while task.wait(0.15) do
+		local ok, st = pcall(function() return Window:GetState() end)
+		if ok then
+			if lastState ~= nil and lastState == true and st == false then
+				pcall(closeModeMenu)
+				pcall(function()
+					local b = getBase()
+					if b then
+						for _, d in ipairs(b:GetDescendants()) do
+							if d:IsA("ScrollingFrame") and d.Name == "DropdownOptions" then d.Visible = false end
+							if d:IsA("Frame") and d.Name == "Dropdown" then
+								local opts = d:FindFirstChild("DropdownOptions")
+								if opts then opts.Visible = false end
+							end
+						end
+					end
+				end)
+			end
+			lastState = st
+		end
+	end
+end)
 
 refreshCustomControls = function()
 	local base = getBase()
@@ -6687,6 +6970,7 @@ appearance.scale = math.clamp(tonumber(appearance.scale) or 100, 85, 130)
 applyAppearance()
 buildBackground(appearance.background or "Grid")
 buildAmbient()
+
 
 -- Drag anywhere on menu except interactive controls
 local function isInteractiveControl(obj)
