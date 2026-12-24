@@ -1442,7 +1442,7 @@ function normalizeSpacing(root)
 end
 
 -- Smooth bold emblem "Super S" ribbon: sharp tapered tips, dark outline and a
--- soft bevel highlight — same green shade, no crude sticks, no animation.
+-- soft bevel highlight â€” same green shade, no crude sticks, no animation.
 local superSRibbon = {
 	{ 0.94, 0.14, 0.58 }, { 0.78, 0.07, 0.88 }, { 0.55, 0.07, 1.00 },
 	{ 0.34, 0.12, 1.00 }, { 0.20, 0.24, 0.96 }, { 0.22, 0.37, 0.90 },
@@ -2508,6 +2508,7 @@ applyUIPreset = function(name, keepColors)
 		buildAmbient()
 	end
 	applyAppearance()
+	if STATE.styleConfigUI then pcall(STATE.styleConfigUI) end
 end
 STATE.applyUIPreset = applyUIPreset
 
@@ -2883,10 +2884,13 @@ settingsLeft:Button({
 settingsRight:Header({ Text = "ui" })
 settingsRight:Paragraph({ Header = "menu", Body = "UI toggles moved to the Menu tab." })
 
-settingsRight:Header({ Text = "config slots" })
-settingsRight:Paragraph({ Header = "slots", Body = "Save / load / delete named SoyHub config slots (appearance + feature modes + binds)." })
+settingsRight:Header({ Text = "config" })
+settingsRight:Paragraph({ Header = "named configs", Body = "Scroll down to the bottom of Settings for named Save / Load configs. Saves everything: appearance, options, binds, modes and active states." })
 
 local CONFIG_DIR = "soyhub_configs/"
+local function cfgCleanup(fn)
+	if STATE.registerCleanup then STATE.registerCleanup(fn) end
+end
 if makefolder then pcall(function() makefolder(CONFIG_DIR) end) end
 local function configPath(name) return CONFIG_DIR .. tostring(name):gsub("%W", "_") .. ".json" end
 local function listConfigSlots()
@@ -2939,34 +2943,101 @@ local function decodeConfig(text)
 	end
 	return nil
 end
+-- Lossless scalar serialization so Color3 / boolean / number / Enum binds survive JSON.
+local function encodeVal(v)
+	if typeof(v) == "Color3" then
+		return { __type = "Color3", r = v.R, g = v.G, b = v.B }
+	elseif typeof(v) == "EnumItem" then
+		return { __type = "Enum", enum = "Enum." .. tostring(v.EnumType), name = tostring(v.Name) }
+	end
+	return v
+end
+local function decodeVal(v)
+	if type(v) == "table" then
+		if v.__type == "Color3" then
+			return Color3.new(tonumber(v.r) or 0, tonumber(v.g) or 0, tonumber(v.b) or 0)
+		elseif v.__type == "Enum" then
+			local et = string.match(tostring(v.enum), "^Enum%.([%w_]+)$")
+			local enum = et and Enum[et]
+			return enum and enum[v.name] or nil
+		end
+		return nil
+	end
+	return v
+end
+local function encodeKey(k)
+	if typeof(k) == "EnumItem" then
+		return { __type = "Enum", enum = "Enum." .. tostring(k.EnumType), name = tostring(k.Name) }
+	end
+	return nil
+end
+local function decodeKey(v)
+	if type(v) == "string" then
+		local et, kn = string.match(v, "^Enum%.([%w_]+):(.+)$")
+		local enum = et and Enum[et]
+		return enum and enum[kn] or nil
+	end
+	return decodeVal(v)
+end
 local function saveSlot(name)
-	if not name or name == "" or name == "empty" then return end
-	local data = { appearance = snapshotAppearance(), teamCheck = OPTS.teamCheck, opts = {}, features = {} }
-	for k, v in pairs(OPTS) do if type(v) ~= "table" and type(v) ~= "function" then data.opts[k] = tostring(v) end end
-	for id, f in pairs(FEATURES) do
+	if not name or name == "" or name == "empty" then return false end
+	local snap = snapshotAppearance()
+	local feats = STATE.features or {}
+	local data = { version = 2, appearance = {}, opts = {}, features = {}, teamCheck = OPTS.teamCheck, savedAt = os.date("%Y-%m-%d %H:%M") }
+	for k, v in pairs(snap) do
+		if type(v) ~= "table" or (type(v) == "table" and v.__type) then data.appearance[k] = encodeVal(v) end
+	end
+	for k, v in pairs(OPTS) do
+		if type(v) == "boolean" or type(v) == "number" or type(v) == "string"
+			or typeof(v) == "Color3" or typeof(v) == "EnumItem" then
+			if k ~= "selectedSlot" then data.opts[k] = encodeVal(v) end
+		end
+	end
+	for id, f in pairs(feats) do
 		data.features[id] = {
 			mode = f.mode,
-			key = (typeof(f.key) == "EnumItem") and tostring(f.key.EnumType) .. ":" .. tostring(f.key.Name) or nil,
-			state = f.state,
+			key = encodeKey(f.key),
+			state = f.state == true,
+			active = f.active == true,
 		}
 	end
-	pcall(function() writefile(configPath(name), encodeConfig(data)) end)
-	Window:Notify({ Title = "SOYHUB", Description = "saved slot: " .. name, Lifetime = 2 })
+	local path = configPath(name)
+	local ok = false
+	pcall(function()
+		local encoded = encodeConfig(data)
+		if type(encoded) ~= "string" or #encoded == 0 then error("config encode failed") end
+		writefile(path, encoded)
+		local check = readfile(path)
+		ok = type(check) == "string" and #check > 0
+	end)
+	if ok then
+		Window:Notify({ Title = "SOYHUB", Description = "saved config: " .. name, Lifetime = 2 })
+	else
+		Window:Notify({ Title = "SOYHUB", Description = "save failed: " .. name, Lifetime = 3 })
+	end
+	return ok
 end
+STATE.saveSlot = saveSlot
 local function loadSlot(name)
-	if not name or name == "" or name == "empty" then return end
+	if not name or name == "" or name == "empty" then return false end
 	local ok, text = pcall(function() return readfile(configPath(name)) end)
 	if not ok or not text then
-		Window:Notify({ Title = "SOYHUB", Description = "slot not found: " .. name, Lifetime = 3 })
-		return
+		Window:Notify({ Title = "SOYHUB", Description = "config not found: " .. name, Lifetime = 3 })
+		return false
 	end
 	local data = decodeConfig(text)
-	if not data then return end
-	pushUndo("load slot: " .. name)
+	if type(data) ~= "table" then return false end
+	pushUndo("load config: " .. name)
 	if type(data.appearance) == "table" then
-		for k, v in pairs(data.appearance) do
-			if k == "accent" and typeof(v) ~= "Color3" then continue end
-			appearance[k] = v
+		for k, raw in pairs(data.appearance) do
+			local v = decodeVal(raw)
+			if v ~= nil then appearance[k] = v end
+		end
+	end
+	if type(data.opts) == "table" then
+		for k, raw in pairs(data.opts) do
+			local v = decodeVal(raw)
+			if v ~= nil then OPTS[k] = v end
 		end
 	end
 	if data.teamCheck ~= nil then
@@ -2974,16 +3045,14 @@ local function loadSlot(name)
 		for _, mirror in ipairs(STATE.teamCheckMirrors or {}) do pcall(function() mirror:UpdateState(data.teamCheck) end) end
 	end
 	if type(data.features) == "table" then
+		local feats = STATE.features or {}
 		for id, saved in pairs(data.features) do
-			local f = FEATURES[id]
+			local f = feats[id]
 			if f and saved then
 				if saved.mode then f.mode = saved.mode end
-				if saved.state ~= nil then f.state = saved.state end
-				if saved.key then
-					local et, kn = string.match(saved.key, "^(.-):(.+)$")
-					if et == "Enum.KeyCode" then f.key = Enum.KeyCode[kn]
-					elseif et == "Enum.UserInputType" then f.key = Enum.UserInputType[kn] end
-				end
+				local savedKey = decodeKey(saved.key)
+				if savedKey ~= nil then f.key = savedKey end
+				f.state = (saved.state == true) or (f.mode == "Always")
 				refreshFeatureDisplay(f)
 				syncFeature(f)
 				pcall(function() if f.toggleObj then f.toggleObj:UpdateState(f.state) end end)
@@ -2994,39 +3063,353 @@ local function loadSlot(name)
 	syncThemeDropdown(appearance.theme)
 	buildBackground(appearance.background or "None")
 	buildAmbient()
-	Window:Notify({ Title = "SOYHUB", Description = "loaded slot: " .. name, Lifetime = 2 })
+	Window:Notify({ Title = "SOYHUB", Description = "loaded config: " .. name, Lifetime = 2 })
+	return true
 end
-slotDropdown = settingsRight:Dropdown({
-	Name = "Slot",
-	Search = false,
-	Multi = false,
-	Required = true,
-	Options = listConfigSlots(),
-	Default = 1,
-	Callback = function(v) OPTS.selectedSlot = v end,
-}, "ConfigSlotSelect")
-settingsRight:Button({ Name = "Save Slot", Callback = function() saveSlot(OPTS.selectedSlot) end }, "SaveSlotBtn")
-settingsRight:Button({ Name = "Load Slot", Callback = function() loadSlot(OPTS.selectedSlot) end }, "LoadSlotBtn")
-settingsRight:Button({
-	Name = "Delete Slot",
-	Callback = function()
-		local name = OPTS.selectedSlot
-		if name and name ~= "empty" then
-			pcall(function() delfile(configPath(name)) end)
-			refreshSlots()
-			Window:Notify({ Title = "SOYHUB", Description = "deleted slot: " .. name, Lifetime = 2 })
-		end
-	end,
-}, "DeleteSlotBtn")
-settingsRight:Button({
-	Name = "Refresh Slots",
-	Callback = function() refreshSlots() end,
-}, "RefreshSlotBtn")
-
+STATE.loadSlot = loadSlot
 settingsRight:Header({ Text = "maclib config" })
 settingsRight:Paragraph({ Header = "configs", Body = "Maclib's built-in config manager:" })
 tabs.Settings:InsertConfigSection("Right")
 
+-- Single named Config section at the bottom of Settings (inside Settings' own
+-- tabContent so it scrolls with Settings and is never rebuilt by Maclib).
+-- Stores appearance, all options, feature modes/binds and active states.
+local configUI = nil
+local function getSettingsTabRight()
+	local tabMap = STATE.macTabs
+	if type(tabMap) ~= "table" then return nil end
+	for tab, info in pairs(tabMap) do
+		local nameObj = tab:FindFirstChild("TabSwitcherName")
+		if nameObj and nameObj.Text == "Settings" and info.tabContent then
+			local sc = info.tabContent:FindFirstChild("ElementsScrolling")
+			local right = sc and sc:FindFirstChild("Right")
+			if right then return right end
+		end
+	end
+	return nil
+end
+
+local function cfgColor(key, fallback)
+	local c = appearance[key] or fallback
+	return c
+end
+
+local function cfgStyle()
+	if not configUI then return end
+	local accent = cfgColor("accent", Color3.fromRGB(92, 255, 138))
+	local inputCol = cfgColor("input", Color3.fromRGB(16, 30, 22))
+	local textCol = cfgColor("text", Color3.new(1, 1, 1))
+	local dimCol = cfgColor("dim", Color3.fromRGB(110, 170, 130))
+	local font = appearance.uiFont or "Code"
+	configUI.title.TextColor3 = accent
+	configUI.title.Font = font
+	configUI.nameBox.BackgroundColor3 = inputCol
+	configUI.nameBox.TextColor3 = textCol
+	configUI.nameBox.Font = font
+	configUI.status.TextColor3 = dimCol
+	configUI.status.Font = font
+	for _, b in ipairs({ configUI.saveBtn, configUI.loadBtn, configUI.delBtn }) do
+		b.BackgroundColor3 = inputCol
+		b.TextColor3 = textCol
+		b.Font = font
+		local st = b:FindFirstChildOfClass("UIStroke")
+		if st then st.Color = accent end
+	end
+	for _, row in ipairs(configUI.rows) do
+		row.nameLbl.TextColor3 = textCol
+		row.nameLbl.Font = font
+		row.loadBtn.TextColor3 = accent
+		row.loadBtn.Font = font
+		row.delBtn.TextColor3 = dimCol
+		row.delBtn.Font = font
+	end
+end
+STATE.styleConfigUI = cfgStyle
+
+local function cfgButton(parent, name, text, width)
+	local btn = Instance.new("TextButton")
+	btn.Name = name
+	btn.Size = UDim2.new(0, width, 0, 24)
+	btn.BackgroundColor3 = cfgColor("input", Color3.fromRGB(16, 30, 22))
+	btn.BackgroundTransparency = 0.1
+	btn.BorderSizePixel = 0
+	btn.Text = text
+	btn.TextColor3 = cfgColor("text", Color3.new(1, 1, 1))
+	btn.TextSize = 10
+	btn.Font = appearance.uiFont or "Code"
+	btn.AutoButtonColor = true
+	btn.ZIndex = 12
+	local stroke = Instance.new("UIStroke")
+	stroke.Name = "Stroke"
+	stroke.Color = cfgColor("accent", Color3.fromRGB(92, 255, 138))
+	stroke.Thickness = 1
+	stroke.Transparency = 0.35
+	stroke.Parent = btn
+	btn.Parent = parent
+	return btn
+end
+
+local function cfgRefreshList()
+	if not configUI then return end
+	local names = {}
+	if listfiles then
+		pcall(function()
+			for _, f in ipairs(listfiles(CONFIG_DIR)) do
+				local n = string.match(f, "([^/\\]+)%.json$")
+				if n and n ~= "empty" then table.insert(names, n) end
+			end
+		end)
+	end
+	table.sort(names)
+	local sig = table.concat(names, "|")
+	if configUI.lastSig == sig then return end
+	configUI.lastSig = sig
+	for _, row in ipairs(configUI.rows) do
+		pcall(function() row.frame:Destroy() end)
+	end
+	table.clear(configUI.rows)
+	if #names == 0 then
+		configUI.emptyLabel.Visible = true
+		return
+	end
+	configUI.emptyLabel.Visible = false
+	for _, name in ipairs(names) do
+		local rowFrame = Instance.new("Frame")
+		rowFrame.Name = "Cfg_" .. name
+		rowFrame.Size = UDim2.new(1, -4, 0, 26)
+		rowFrame.BackgroundColor3 = cfgColor("input", Color3.fromRGB(16, 30, 22))
+		rowFrame.BackgroundTransparency = 0.5
+		rowFrame.BorderSizePixel = 0
+		rowFrame.ZIndex = 12
+		rowFrame.Parent = configUI.list
+
+		local line = Instance.new("Frame")
+		line.Size = UDim2.new(1, 0, 0, 1)
+		line.Position = UDim2.new(0, 0, 1, -1)
+		line.BackgroundColor3 = cfgColor("accent", Color3.fromRGB(92, 255, 138))
+		line.BackgroundTransparency = 0.75
+		line.BorderSizePixel = 0
+		line.ZIndex = 13
+		line.Parent = rowFrame
+
+		local nameLbl = Instance.new("TextLabel")
+		nameLbl.Size = UDim2.new(1, -82, 0, 24)
+		nameLbl.Position = UDim2.new(0, 8, 0, 1)
+		nameLbl.BackgroundTransparency = 1
+		nameLbl.Text = name
+		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+		nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		nameLbl.TextColor3 = cfgColor("text", Color3.new(1, 1, 1))
+		nameLbl.TextSize = 11
+		nameLbl.Font = appearance.uiFont or "Code"
+		nameLbl.ZIndex = 13
+		nameLbl.Parent = rowFrame
+
+		local delBtn = cfgButton(rowFrame, "Del", "X", 24)
+		delBtn.Position = UDim2.new(1, -28, 0, 1)
+		delBtn.TextColor3 = cfgColor("dim", Color3.fromRGB(110, 170, 130))
+		local loadBtn = cfgButton(rowFrame, "Load", "LOAD", 50)
+		loadBtn.Position = UDim2.new(1, -56, 0, 1)
+		local conn1 = loadBtn.MouseButton1Click:Connect(function()
+			configUI.nameBox.Text = name
+			loadSlot(name)
+			cfgRefreshList()
+			cfgStyle()
+		end)
+		local conn2 = delBtn.MouseButton1Click:Connect(function()
+			pcall(function() delfile(configPath(name)) end)
+			configUI.status.Text = "deleted: " .. name
+			cfgRefreshList()
+		end)
+		cfgCleanup(conn1)
+		cfgCleanup(conn2)
+		table.insert(configUI.rows, { frame = rowFrame, nameLbl = nameLbl, loadBtn = loadBtn, delBtn = delBtn })
+	end
+	cfgStyle()
+end
+
+local function buildNamedConfigUI()
+	if configUI then return end
+	local right = getSettingsTabRight()
+	if not right then
+		task.spawn(function()
+			for _ = 1, 50 do
+				task.wait(0.1)
+				if configUI then return end
+				if getSettingsTabRight() then buildNamedConfigUI(); return end
+			end
+		end)
+		return
+	end
+	local host = Instance.new("Frame")
+	host.Name = "SoyHubNamedConfigs"
+	host.Size = UDim2.new(1, 0, 0, 212)
+	host.BackgroundTransparency = 1
+	host.BorderSizePixel = 0
+	host.ZIndex = 10
+	host.Parent = right
+
+	local layout = Instance.new("UIListLayout")
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Padding = UDim.new(0, 6)
+	layout.Parent = host
+
+	local title = Instance.new("TextLabel")
+	title.Name = "Title"
+	title.LayoutOrder = 1
+	title.Size = UDim2.new(1, 0, 0, 16)
+	title.BackgroundTransparency = 1
+	title.Text = "NAMED CONFIGS"
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextSize = 11
+	title.Font = appearance.headerFont or appearance.uiFont or "Code"
+	title.TextColor3 = cfgColor("accent", Color3.fromRGB(92, 255, 138))
+	title.ZIndex = 12
+	title.Parent = host
+
+	local inputRow = Instance.new("Frame")
+	inputRow.Name = "InputRow"
+	inputRow.LayoutOrder = 2
+	inputRow.Size = UDim2.new(1, 0, 0, 26)
+	inputRow.BackgroundTransparency = 1
+	inputRow.BorderSizePixel = 0
+	inputRow.ZIndex = 12
+	inputRow.Parent = host
+
+	local nameBox = Instance.new("TextBox")
+	nameBox.Name = "ConfigName"
+	nameBox.Size = UDim2.new(1, -168, 0, 24)
+	nameBox.Position = UDim2.new(0, 0, 0, 1)
+	nameBox.BackgroundColor3 = cfgColor("input", Color3.fromRGB(16, 30, 22))
+	nameBox.BackgroundTransparency = 0.1
+	nameBox.BorderSizePixel = 0
+	nameBox.Text = ""
+	nameBox.PlaceholderText = "config name..."
+	nameBox.TextColor3 = cfgColor("text", Color3.new(1, 1, 1))
+	nameBox.TextSize = 11
+	nameBox.Font = appearance.uiFont or "Code"
+	nameBox.TextXAlignment = Enum.TextXAlignment.Left
+	nameBox.ClearTextOnFocus = false
+	nameBox.ZIndex = 13
+	local boxStroke = Instance.new("UIStroke")
+	boxStroke.Color = cfgColor("accent", Color3.fromRGB(92, 255, 138))
+	boxStroke.Thickness = 1
+	boxStroke.Transparency = 0.4
+	boxStroke.Parent = nameBox
+	nameBox.Parent = inputRow
+
+	local saveBtn = cfgButton(inputRow, "Save", "SAVE", 50)
+	saveBtn.Position = UDim2.new(1, -114, 0, 1)
+	local loadBtn = cfgButton(inputRow, "Load", "LOAD", 50)
+	loadBtn.Position = UDim2.new(1, -60, 0, 1)
+	local delBtn = cfgButton(inputRow, "Delete", "DEL", 48)
+	delBtn.Position = UDim2.new(1, -4, 0, 1)
+	delBtn.TextColor3 = cfgColor("dim", Color3.fromRGB(110, 170, 130))
+
+	local status = Instance.new("TextLabel")
+	status.Name = "Status"
+	status.LayoutOrder = 3
+	status.Size = UDim2.new(1, 0, 0, 14)
+	status.BackgroundTransparency = 1
+	status.Text = ""
+	status.TextXAlignment = Enum.TextXAlignment.Left
+	status.TextSize = 9
+	status.Font = appearance.uiFont or "Code"
+	status.TextColor3 = cfgColor("dim", Color3.fromRGB(110, 170, 130))
+	status.ZIndex = 12
+	status.Parent = host
+
+	local list = Instance.new("ScrollingFrame")
+	list.Name = "ConfigList"
+	list.LayoutOrder = 4
+	list.Size = UDim2.new(1, 0, 0, 118)
+	list.BackgroundColor3 = cfgColor("input", Color3.fromRGB(16, 30, 22))
+	list.BackgroundTransparency = 0.65
+	list.BorderSizePixel = 0
+	list.ScrollBarThickness = 3
+	list.ScrollBarImageColor3 = cfgColor("accent", Color3.fromRGB(92, 255, 138))
+	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	list.CanvasSize = UDim2.new(0, 0, 0, 0)
+	list.ZIndex = 12
+	list.Parent = host
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	listLayout.Padding = UDim.new(0, 4)
+	listLayout.Parent = list
+	local listPad = Instance.new("UIPadding")
+	listPad.PaddingLeft = UDim.new(0, 2)
+	listPad.PaddingRight = UDim.new(0, 2)
+	listPad.PaddingTop = UDim.new(0, 2)
+	listPad.Parent = list
+
+	local emptyLabel = Instance.new("TextLabel")
+	emptyLabel.Name = "Empty"
+	emptyLabel.Size = UDim2.new(1, 0, 0, 24)
+	emptyLabel.BackgroundTransparency = 1
+	emptyLabel.Text = "no saved configs yet"
+	emptyLabel.TextSize = 10
+	emptyLabel.Font = appearance.uiFont or "Code"
+	emptyLabel.TextColor3 = cfgColor("dim", Color3.fromRGB(110, 170, 130))
+	emptyLabel.ZIndex = 12
+	emptyLabel.Parent = list
+
+	configUI = {
+		host = host, title = title, nameBox = nameBox, status = status,
+		saveBtn = saveBtn, loadBtn = loadBtn, delBtn = delBtn,
+		list = list, emptyLabel = emptyLabel, rows = {},
+	}
+	local function currentName()
+		local s = string.gsub(tostring(nameBox.Text or ""), "^%s+", "")
+		s = string.gsub(s, "%s+$", "")
+		return s
+	end
+	local function doSave()
+		local name = currentName()
+		if name == "" then
+			status.Text = "type a config name first"
+			return
+		end
+		if saveSlot(name) then
+			status.Text = "saved: " .. name
+			cfgRefreshList()
+		end
+	end
+	local function doLoad()
+		local name = currentName()
+		if name == "" then
+			status.Text = "type or pick a config name"
+			return
+		end
+		if loadSlot(name) then
+			status.Text = "loaded: " .. name
+			cfgStyle()
+		end
+	end
+	local c1 = saveBtn.MouseButton1Click:Connect(doSave)
+	local c2 = loadBtn.MouseButton1Click:Connect(doLoad)
+	local c3 = delBtn.MouseButton1Click:Connect(function()
+		local name = currentName()
+		if name == "" then status.Text = "type a config name first" return end
+		pcall(function() delfile(configPath(name)) end)
+		status.Text = "deleted: " .. name
+		cfgRefreshList()
+	end)
+	local c4 = nameBox.FocusLost:Connect(function(enter)
+		if enter then doSave() end
+	end)
+	cfgCleanup(c1); cfgCleanup(c2); cfgCleanup(c3); cfgCleanup(c4)
+	STATE.configUI = configUI
+	STATE.refreshConfigList = cfgRefreshList
+	cfgRefreshList()
+	cfgStyle()
+	task.spawn(function()
+		while configUI and configUI.host.Parent do
+			task.wait(1)
+			if activeTabName == "Settings" then pcall(cfgRefreshList) end
+		end
+	end)
+end
+STATE.buildNamedConfigUI = buildNamedConfigUI
 local colorsLeft = tabs.Colors:Section({ Side = "Left" })
 local colorsRight = tabs.Colors:Section({ Side = "Right" })
 colorsLeft:Header({ Name = "esp visible colors" })
@@ -3116,6 +3499,7 @@ local function registerCleanup(fn)
 		table.insert(STATE.featureConns, fn)
 	end
 end
+STATE.registerCleanup = registerCleanup
 
 local function restoreAllFeatures()
 	activePanic = true
@@ -3884,14 +4268,22 @@ OPTS = {
 	fovVisible = true,
 	aimBone = "Head",
 	smoothness = 0.35,
-	teamCheck = true,
+	teamCheck = false,
 	visibilityCheck = false,
 	noRecoil = false,
 	noSpread = false,
 	wallbang = false,
-	hitboxExpand = 0,
+	hitboxExpand = 10,
+	hbeBone = "Head",
+	hitboxVisual = false,
+	hitboxVisualTransparency = 0.35,
+	hitboxChams = false,
+	hitboxChamsTransparency = 0.55,
+	instaHit = false,
 	killAura = false,
 	killAuraRadius = 18,
+	killAllLoop = true,
+	killAllRange = 20000,
 	triggerDelay = 45,
 	rapidFireMult = 2.0,
 	triggerMode = "Hold",
@@ -4164,11 +4556,15 @@ function getWeaponCfg()
 end
 GAME_HOOKS.getWeaponCfg = getWeaponCfg
 
--- ROB RUNNER fire modes: every gun is Auto except Snipers (Bolt/Semi) and all Shotguns (Semi/Pump)
+-- ROB RUNNER weapon modes (all 27 configs): Auto=17, Semi=7, Bolt=2, Pump=1.
+-- Detect from live config Mode/Class so new guns and names work automatically.
 function getWeaponFireInfo()
 	local w = getWeaponCfg()
-	if not w then return { mode = "Auto", class = "Unknown", semi = false, interval = 0.12 } end
-	local semi = (w.Mode ~= "Auto") or w.Class == "Shotgun" or w.Class == "Sniper"
+	if not w then return { mode = "Auto", class = "Unknown", semi = false, melee = false, id = "", interval = 0.12 } end
+	local mode = tostring(w.Mode or "Auto")
+	local class = tostring(w.Class or "")
+	local melee = w.Melee == true or class == "Knife" or mode == "Melee"
+	local semi = (mode ~= "Auto") or class == "Shotgun" or class == "Sniper"
 	local interval = 0.12
 	pcall(function()
 		if type(GAME_HOOKS.weaponConfigs.FireInterval) == "function" then
@@ -4182,7 +4578,7 @@ function getWeaponFireInfo()
 		local mult = math.clamp(tonumber(OPTS.rapidFireMult) or 2, 1, 5)
 		interval = math.max(0.025, interval / mult)
 	end
-	return { mode = tostring(w.Mode or "Auto"), class = tostring(w.Class or ""), semi = semi, interval = interval }
+	return { mode = mode, class = class, semi = semi, melee = melee, id = tostring(w.Id or ""), interval = interval }
 end
 GAME_HOOKS.getWeaponFireInfo = getWeaponFireInfo
 
@@ -4191,6 +4587,7 @@ GAME_HOOKS.getWeaponFireInfo = getWeaponFireInfo
 STATE.origWeaponModes = STATE.origWeaponModes or {}
 STATE.origStatIntervals = STATE.origStatIntervals or {}
 STATE.origStatReloadTimes = STATE.origStatReloadTimes or {}
+STATE.origStatAccuracy = STATE.origStatAccuracy or {}
 
 STATE.restoreWeaponMods = function()
 	for id, mode in pairs(STATE.origWeaponModes or {}) do
@@ -4208,15 +4605,23 @@ STATE.restoreWeaponMods = function()
 		pcall(function() stat.ReloadTime = rt end)
 	end
 	table.clear(STATE.origStatReloadTimes or {})
+	for stat, acc in pairs(STATE.origStatAccuracy or {}) do
+		pcall(function()
+			for field, val in pairs(acc) do stat[field] = val end
+		end)
+	end
+	table.clear(STATE.origStatAccuracy or {})
 end
 
 local function applyWeaponMods()
 	local semiFeat = FEATURES and FEATURES["Semi to Full Auto"]
 	local rapidFeat = FEATURES and FEATURES["Rapid Fire"]
 	local instantFeat = FEATURES and FEATURES["Instant Reload"]
+	local silentFeat = FEATURES and FEATURES["Silent Aim"]
 	local semiOn = (semiFeat and semiFeat.active) or (instantFeat and instantFeat.active) or false
 	local rapidOn = rapidFeat and rapidFeat.active or false
 	local instantOn = instantFeat and instantFeat.active or false
+	local silentOn = silentFeat and silentFeat.active or false
 	local mult = rapidOn and math.clamp(tonumber(OPTS.rapidFireMult) or 2, 1, 5) or 1
 
 	-- Make semi-auto guns (snipers, shotguns, pistols) hold-to-fire like full auto
@@ -4245,7 +4650,11 @@ local function applyWeaponMods()
 			if type(stat) == "table" then
 				if type(stat.FireInterval) == "number" then
 					if STATE.origStatIntervals[stat] == nil then STATE.origStatIntervals[stat] = stat.FireInterval end
-					local want = math.max(0.02, STATE.origStatIntervals[stat] / mult)
+					-- Floor at 55% of the game's own interval: fast, but avoids server
+					-- "invalid shot" cooldown rejections when Rapid Fire is cranked up.
+					-- On an invalid streak, ease back to native pace until a hit lands.
+					local floorFactor = STATE.firePacePenalty and 0.95 or 0.55
+					local want = math.max(STATE.origStatIntervals[stat] * floorFactor, STATE.origStatIntervals[stat] / mult)
 					if math.abs(stat.FireInterval - want) > 1e-5 then stat.FireInterval = want end
 				end
 				if type(stat.ReloadTime) == "number" then
@@ -4253,11 +4662,41 @@ local function applyWeaponMods()
 					local want = instantOn and 0.00001 or STATE.origStatReloadTimes[stat]
 					if math.abs(stat.ReloadTime - want) > 1e-6 then stat.ReloadTime = want end
 				end
+				-- Zero spread/recoil on rapid/silent/insta so bullets stay on the
+				-- authoritative hitsArray direction and don't cause invalid hits.
+				local noSpreadOn = FEATURES and FEATURES["No Spread"] and FEATURES["No Spread"].active or false
+				if noSpreadOn or OPTS.instaHit == true then
+					if STATE.origStatAccuracy[stat] == nil then
+						STATE.origStatAccuracy[stat] = {
+							HipSpread = stat.HipSpread,
+							AimSpread = stat.AimSpread,
+							RecoilVertical = stat.RecoilVertical,
+							RecoilHorizontal = stat.RecoilHorizontal,
+						}
+					end
+					for _, field in ipairs({ "HipSpread", "AimSpread", "RecoilVertical", "RecoilHorizontal" }) do
+						if type(stat[field]) == "number" and stat[field] ~= 0 then stat[field] = 0 end
+					end
+				elseif STATE.origStatAccuracy[stat] then
+					for field, val in pairs(STATE.origStatAccuracy[stat]) do stat[field] = val end
+					STATE.origStatAccuracy[stat] = nil
+				end
 			end
 		end
 	end)
 end
 GAME_HOOKS.applyWeaponMods = applyWeaponMods
+
+function GAME_HOOKS.weaponStatFor(id, attachments)
+	local ok, mod = pcall(function()
+		return require(ReplicatedStorage.Shared.Combat.WeaponStats)
+	end)
+	if ok and type(mod) == "table" and type(mod.Compute) == "function" then
+		local ok2, stat = pcall(mod.Compute, id, attachments or {})
+		if ok2 and type(stat) == "table" then return stat end
+	end
+	return nil
+end
 
 -- Detect genuinely full-auto guns so Semi to Full Auto idles (never spams) when one is equipped.
 local function equippedIsFullAuto()
@@ -4265,6 +4704,7 @@ local function equippedIsFullAuto()
 	if not w then return false end
 	local origMode = STATE.origWeaponModes[w.Id] or w.Mode
 	return origMode == "Auto" and w.Class ~= "Shotgun" and w.Class ~= "Sniper"
+		and w.Class ~= "Knife" and w.Melee ~= true
 end
 STATE.equippedIsFullAuto = equippedIsFullAuto
 
@@ -4306,31 +4746,54 @@ local function getReloadController()
 	return ok and ctrl or nil
 end
 
+-- Refill the authoritative client Inventory pocket (WeaponController.equipped() reads
+-- Store("Inventory").Pockets[EquippedSlot].Mag every shot). Firing ReloadCancel used to
+-- abort the server's own reload before it credited ammo, leaving the mag unchanged.
+STATE.refillMag = function()
+	local ctrl = getReloadController()
+	if not ctrl or type(ctrl.store.Get) ~= "function" or type(ctrl.store.Set) ~= "function" then return false end
+	local ammo = ctrl.store.Get("Ammo")
+	local inv = ctrl.store.Get("Inventory")
+	local slot = ctrl.store.Get("EquippedSlot")
+	if type(inv) == "table" and type(inv.Pockets) == "table" and type(slot) == "string" then
+		local pocket = inv.Pockets[slot]
+		if type(pocket) == "table" and pocket.Kind == "Weapon" then
+			local stat = type(GAME_HOOKS.weaponStatFor) == "function" and GAME_HOOKS.weaponStatFor(pocket.Id) or nil
+			local maxMag = (type(stat) == "table" and stat.Mag) or (type(ammo) == "table" and ammo.Max) or pocket.Mag or 0
+			if maxMag > 0 and (pocket.Mag or 0) < maxMag then
+				pocket.Mag = maxMag
+				ctrl.store.Set("Inventory", inv)
+			end
+			if type(ammo) == "table" and ammo.Max then
+				ctrl.store.Set("Ammo", { Mag = maxMag, Reserve = ammo.Reserve, Max = maxMag })
+			end
+			return true
+		end
+	end
+	if type(ammo) == "table" and ammo.Max then
+		ctrl.store.Set("Ammo", { Mag = ammo.Max, Reserve = ammo.Reserve, Max = ammo.Max })
+	end
+	return false
+end
+
 STATE.clearReloadLock = function(forceCancel)
 	local ctrl = getReloadController()
 	if not ctrl then return false end
 	local lock = debug.getupvalue(ctrl.step, ctrl.lockIdx)
 	local reloading = ctrl.store and type(ctrl.store.Get) == "function" and ctrl.store.Get("Reloading") or nil
-	local hadReload = (type(lock) == "number" and lock > 0) or reloading ~= nil
 	pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
 	pcall(function() if ctrl.store and type(ctrl.store.Set) == "function" then ctrl.store.Set("Reloading", nil) end end)
 	pcall(function() if ctrl.audio and type(ctrl.audio.CancelReload) == "function" then ctrl.audio:CancelReload() end end)
-	pcall(function()
-		local ammo = ctrl.store and type(ctrl.store.Get) == "function" and ctrl.store.Get("Ammo")
-		if type(ammo) == "table" and ammo.Max then
-			ctrl.store.Set("Ammo", { Mag = ammo.Max, Reserve = ammo.Reserve, Max = ammo.Max })
-		end
-	end)
-	local now = os.clock()
-	if ctrl.reloadCancel and (forceCancel or hadReload) and now - lastReloadCancelAt > 0.08 then
-		lastReloadCancelAt = now
-		pcall(function() ctrl.reloadCancel:FireServer() end)
-	end
+	STATE.refillMag()
+	-- NEVER fire ReloadCancel here: the server reload is what refills the magazine.
 	return true
 end
 
 registerCleanup(RunService.RenderStepped:Connect(function()
 	if activePanic then return end
+	local now = os.clock()
+	if now - (STATE.lastWeaponModTick or 0) < 0.2 then return end
+	STATE.lastWeaponModTick = now
 	applyWeaponMods()
 end))
 
@@ -4477,6 +4940,8 @@ local savedSelfSizes = {}
 
 -- visual/ESP options
 OPTS.espBoxStyle = "Corner"
+OPTS.espName = true
+OPTS.espUsername = true
 OPTS.espNameStyle = "Clean"
 OPTS.espSkeletonStyle = "Full"
 OPTS.espThickness = 1
@@ -4536,6 +5001,7 @@ OPTS.bunnyHop = false
 OPTS.antiAim = false
 OPTS.antiAimMode = "Jitter"
 OPTS.antiAimSpeed = 1
+OPTS.aaInsanity = 6
 OPTS.antiHit = false
 OPTS.antiSelection = false
 OPTS.fakeLag = false
@@ -4683,6 +5149,49 @@ local function updateWeaponFire(wantHold, fire)
 	end
 end
 
+local function fireInputRegistered()
+	if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return true end
+	local store = GAME_HOOKS.clientStore
+	if store then
+		local ok, firing = pcall(function() return store.Get("Firing") end)
+		if ok and firing == true then return true end
+	end
+	return false
+end
+
+-- Fallback when synthetic mouse1 is swallowed (unfocused window / input blocked):
+-- send the authoritative Fire remote with a server-valid hitsArray so Auto Fire /
+-- Triggerbot still shoot and deal damage at the same real part center as Silent Aim.
+local lastDirectFireAt = 0
+local function directFireAtTarget(fire)
+	local cam = getCamera()
+	local weaponId = GAME_HOOKS.getEquippedWeaponId()
+	if not cam or not weaponId or not GAME_HOOKS.fireRemote then return false end
+	local now = os.clock()
+	local gate = math.max(0.06, (fire and fire.interval or 0.12) * 0.9)
+	if now - lastDirectFireAt < gate then return false end
+	local origin = cam.CFrame.Position
+	local mp = UserInputService:GetMouseLocation()
+	local best = nearestTarget(mp, OPTS.fovRadius) or currentAim
+	local hits
+	if best and best.part and best.part.Parent then
+		local delta = best.part.Position - origin
+		if delta.Magnitude > 0.01 then
+			hits = { { Direction = delta.Unit, Hit = best.part, Position = best.part.Position } }
+		end
+	end
+	if not hits then
+		local dir = cam:ViewportPointToRay(mp.X, mp.Y).Direction
+		hits = { { Direction = dir, Hit = nil, Position = origin + dir * 500 } }
+	end
+	lastDirectFireAt = now
+	pcall(function()
+		GAME_HOOKS.fireRemote:FireServer(weaponId, origin, hits, { Sliding = false, Airborne = false })
+	end)
+	return true
+end
+STATE.directFireAtTarget = directFireAtTarget
+
 shouldSilentFire = function()
 	local silent = FEATURES["Silent Aim"]
 	local trig = FEATURES["Triggerbot"]
@@ -4691,58 +5200,182 @@ shouldSilentFire = function()
 	return (trig and trig.active) or (auto and auto.active) or false
 end
 
+local HBE_PARTS = { "Head", "HumanoidRootPart", "UpperTorso", "Torso" }
+local HBE_BONE_OPTIONS = { "Head", "HumanoidRootPart", "Head + HumanoidRootPart", "Head + Torso", "Torso", "All Parts" }
+local function hbePartsFor(t)
+	local sel = OPTS.hbeBone or "Head"
+	local names
+	if sel == "Head" then names = { "Head" }
+	elseif sel == "HumanoidRootPart" then names = { "HumanoidRootPart" }
+	elseif sel == "Head + HumanoidRootPart" then names = { "Head", "HumanoidRootPart" }
+	elseif sel == "Head + Torso" then names = { "Head", "UpperTorso", "Torso" }
+	elseif sel == "Torso" then names = { "UpperTorso", "Torso" }
+	else names = HBE_PARTS end
+	local out = {}
+	for _, nm in ipairs(names) do
+		local p = t.char:FindFirstChild(nm)
+		if p and p:IsA("BasePart") then table.insert(out, { part = p, name = nm }) end
+	end
+	return out
+end
+
+-- Crosshair hit test that knows the expanded hitboxes (studs), including the
+-- protruding part of an expanded box around a corner when Only Visible is off.
+local function crosshairOnTarget(cam, mp)
+	local now = os.clock()
+	if STATE.crosshairCacheAt and now - STATE.crosshairCacheAt < 0.016 and STATE.crosshairCacheMp == mp then
+		return STATE.crosshairCacheVal
+	end
+	local ray = cam:ViewportPointToRay(mp.X, mp.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+	local char = getChar()
+	params.FilterDescendantsInstances = char and { char } or {}
+	local hit = Workspace:Raycast(ray.Origin, ray.Direction * 700, params)
+	if hit and hit.Instance then
+		local model = hit.Instance:FindFirstAncestorOfClass("Model")
+		local hum = model and model:FindFirstChildOfClass("Humanoid")
+		local plr = model and Players:GetPlayerFromCharacter(model)
+		if plr and not isFriendly(plr) and hum and hum.Health > 0 then
+			STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = true
+			return true
+		end
+	end
+	local studs = tonumber(OPTS.hitboxExpand) or 0
+	if studs <= 0 or OPTS.visibilityCheck then
+		STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = false
+		return false
+	end
+	local include = {}
+	for _, t in ipairs(getTargetChars(false)) do
+		for _, entry in ipairs(hbePartsFor(t)) do table.insert(include, entry.part) end
+	end
+	if #include == 0 then return false end
+	local boxParams = RaycastParams.new()
+	boxParams.FilterType = Enum.RaycastFilterType.Include
+	boxParams.FilterDescendantsInstances = include
+	local boxHit = Workspace:Raycast(ray.Origin, ray.Direction * 700, boxParams)
+	if boxHit then
+		STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = true
+		return true
+	end
+	-- Screen-space overlap fallback for the expanded hitboxes (works even when the
+	-- ray starts from the camera while the game fires from the shoulder/head).
+	local studs = tonumber(OPTS.hitboxExpand) or 0
+	local cam = getCamera()
+	if cam and studs > 0 then
+		for _, t in ipairs(getTargetChars(false)) do
+			for _, entry in ipairs(hbePartsFor(t)) do
+				local p = entry.part
+				local size = p.Size
+				local vp, ok = cam:WorldToViewportPoint(p.Position)
+				if ok and vp.Z > 0 then
+					local dist = math.max(1, (p.Position - cam.CFrame.Position).Magnitude)
+					local rad = math.clamp((math.max(size.X, size.Y) * 0.5) / dist * cam.ViewportSize.Y * 0.55, 4, 90)
+					if Vector2.new(vp.X - mp.X, vp.Y - mp.Y).Magnitude <= rad
+						and (not OPTS.visibilityCheck or raycastVisible(cam.CFrame.Position, p.Position, t.char)) then
+						STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = true
+						return true
+					end
+				end
+			end
+		end
+	end
+	STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = false
+	return false
+end
+
+-- Invalid-shot detection: the server silently rejects shots fired faster than its
+-- own cooldown (no HitMarker Store update for a consumed magazine round). Watch
+-- Store("Ammo").Mag + Store("HitMarker").At; on a streak, briefly release the
+-- trigger once and ease client fire pace back to native until a hit lands, then
+-- immediately re-hold (full-auto stays full-auto, never reduced to 1 bullet).
+local lastValidHitAt = os.clock()
+local lastSeenMag = nil
+local invalidStreak = 0
+local fireResyncUntil = 0
+local function updateInvalidDetection()
+	local store = GAME_HOOKS.clientStore
+	if not store or type(store.Get) ~= "function" then return end
+	local hm = store.Get("HitMarker")
+	if type(hm) == "table" and type(hm.At) == "number" and hm.At > lastValidHitAt then
+		lastValidHitAt = hm.At
+		if invalidStreak > 0 or STATE.firePacePenalty then
+			invalidStreak = 0
+			STATE.invalidStreak = 0
+			STATE.firePacePenalty = false
+			pcall(applyWeaponMods)
+		end
+	end
+	local ammo = store.Get("Ammo")
+	local mag = type(ammo) == "table" and ammo.Mag or nil
+	if type(mag) == "number" and type(lastSeenMag) == "number" and mag < lastSeenMag then
+		local c = getCamera()
+		local aiming = currentAim or (c and crosshairOnTarget(c, UserInputService:GetMouseLocation()) or false)
+		if aiming and os.clock() - lastValidHitAt > 0.16 then
+			invalidStreak = invalidStreak + 1
+			STATE.invalidStreak = invalidStreak
+			if invalidStreak >= 2 and os.clock() > fireResyncUntil then
+				fireResyncUntil = os.clock() + 0.075
+				STATE.firePacePenalty = true
+				pcall(applyWeaponMods)
+				if triggerHeld then
+					pcall(STATE.mouse1releaseSafe)
+					triggerHeld = false
+					STATE.triggerSemiArmed = true
+				end
+			end
+		else
+			invalidStreak = 0
+			STATE.invalidStreak = 0
+		end
+	end
+	if type(mag) == "number" then lastSeenMag = mag end
+end
+registerCleanup(RunService.RenderStepped:Connect(function()
+	if activePanic then return end
+	updateInvalidDetection()
+end))
+
+-- Triggerbot and Auto Fire are the exact same feature, with separate
+-- toggles/binds so they can be bound to two different keys.
+local function triggerbotApply(on)
+	if not on then
+		if triggerHeld then pcall(STATE.mouse1releaseSafe); triggerHeld = false end
+		STATE.triggerReleaseAt = nil
+		STATE.triggerSemiArmed = true
+	end
+end
+local function triggerbotTick(dt, f)
+	local c = getCamera()
+	if not c or STATE.silentFireActive then return end
+	local fire = GAME_HOOKS.getWeaponFireInfo()
+	if fire.melee then updateWeaponFire(false, fire); return end
+	local now = os.clock() * 1000
+	if not triggerHeld and fire.semi then STATE.triggerSemiArmed = true end
+	if STATE.triggerReleaseAt and os.clock() >= STATE.triggerReleaseAt then
+		STATE.triggerReleaseAt = nil
+		updateWeaponFire(false, fire)
+	end
+	if not crosshairOnTarget(c, UserInputService:GetMouseLocation()) then
+		updateWeaponFire(false, fire)
+		return
+	end
+	local trigDelay = OPTS.triggerDelay or 45
+	if fire.semi then trigDelay = math.max(trigDelay, fire.interval * 1000 + 20) end
+	if FEATURES["Rapid Fire"] and FEATURES["Rapid Fire"].active then
+		trigDelay = math.min(trigDelay, math.max(20, fire.interval * 1000))
+	end
+	if now - lastTrigger < trigDelay then return end
+	lastTrigger = now
+	updateWeaponFire(true, fire)
+	if not fireInputRegistered() then directFireAtTarget(fire) end
+end
+
 registerFeature("Triggerbot", {
 	name = "Triggerbot", section = combatLeft, icon = ICON.trigger,
-	mode = "Toggle",
-	apply = function(on)
-		if not on then
-			if triggerHeld then
-				pcall(STATE.mouse1releaseSafe)
-				triggerHeld = false
-			end
-			STATE.triggerReleaseAt = nil
-			STATE.triggerSemiArmed = true
-		end
-	end,
-	tick = function(dt, f)
-		local c = getCamera()
-		if not c then return end
-		local fire = GAME_HOOKS.getWeaponFireInfo()
-		local now = os.clock() * 1000
-		local mp = UserInputService:GetMouseLocation()
-		local ray = c:ViewportPointToRay(mp.X, mp.Y)
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Exclude
-		local char = getChar()
-		params.FilterDescendantsInstances = char and { char } or {}
-		local hit = Workspace:Raycast(ray.Origin, ray.Direction * 600, params)
-		local silentFiring = STATE.silentFireActive
-		if silentFiring then return end
-		if STATE.triggerReleaseAt and os.clock() >= STATE.triggerReleaseAt then
-			STATE.triggerReleaseAt = nil
-			updateWeaponFire(false, fire)
-		end
-		local onTarget = false
-		if hit and hit.Instance then
-			local model = hit.Instance:FindFirstAncestorOfClass("Model")
-			local hum = model and model:FindFirstChildOfClass("Humanoid")
-			local plr = model and Players:GetPlayerFromCharacter(model)
-			if plr and not isFriendly(plr) and hum and hum.Health > 0 then
-				onTarget = true
-			end
-		end
-		if not onTarget then
-			updateWeaponFire(false, fire)
-			return
-		end
-		local trigDelay = OPTS.triggerDelay or 45
-		if FEATURES["Rapid Fire"] and FEATURES["Rapid Fire"].active then
-			trigDelay = math.min(trigDelay, math.max(20, fire.interval * 1000))
-		end
-		if now - lastTrigger < trigDelay then return end
-		lastTrigger = now
-		updateWeaponFire(true, fire)
-	end,
+	mode = "Toggle", apply = triggerbotApply, tick = triggerbotTick,
 })
 
 combatLeft:Slider({
@@ -4752,25 +5385,8 @@ combatLeft:Slider({
 }, "TriggerDelay")
 
 registerFeature("Auto Shoot", {
-	name = "Auto Shoot", section = combatLeft, icon = ICON.shoot,
-	mode = "Toggle",
-	tick = function(dt, f)
-		local c = getCamera()
-		if not c then return end
-		local now = os.clock() * 1000
-		local fire = GAME_HOOKS.getWeaponFireInfo()
-		local delay = OPTS.autoShootDelay or 120
-		if fire.semi then delay = math.max(delay, fire.interval * 1000 + 40) end
-		if FEATURES["Rapid Fire"] and FEATURES["Rapid Fire"].active then
-			delay = math.max(25, fire.interval * 1000)
-		end
-		if now - (OPTS.lastAutoShoot or 0) < delay then return end
-		local best = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius * 0.35)
-		if best and not STATE.silentFireActive then
-			OPTS.lastAutoShoot = now
-			pcall(STATE.mouse1clickSafe)
-		end
-	end,
+	name = "Auto Fire", section = combatLeft, icon = ICON.shoot,
+	mode = "Toggle", apply = triggerbotApply, tick = triggerbotTick,
 })
 
 -- Silent Aim + Triggerbot / Auto Shoot: when Silent Aim is held and a visible target
@@ -4792,6 +5408,7 @@ registerCleanup(RunService.RenderStepped:Connect(function()
 	if nowMs - (STATE.silentFireLast or 0) < gate then return end
 	STATE.silentFireLast = nowMs
 	updateWeaponFire(true, fire)
+	if not fireInputRegistered() then directFireAtTarget(fire) end
 end))
 
 combatLeft:Slider({
@@ -4876,6 +5493,7 @@ registerFeature("Instant Reload", {
 	end,
 	tick = function(dt, f)
 		if not f.active then return end
+		STATE.refillMag()
 		local ctrl = getReloadController()
 		if ctrl then
 			local lock = debug.getupvalue(ctrl.step, ctrl.lockIdx)
@@ -4913,6 +5531,19 @@ registerFeature("Instant Reload", {
 		instantSpamReleaseAt = now + math.min(0.025, interval * 0.4)
 	end,
 })
+
+-- R works even when the menu is open: call the game's own Reload() (which fires Reload
+-- to the server), then immediately clear the client lock + refill the magazine.
+registerCleanup(UserInputService.InputBegan:Connect(function(input, gpe)
+	if gpe or input.KeyCode ~= Enum.KeyCode.R then return end
+	local feat = FEATURES["Instant Reload"]
+	if not feat or not feat.active then return end
+	local ctrl = require(LocalPlayer.PlayerScripts.Client.Controllers.WeaponController)
+	if type(ctrl) == "table" and type(ctrl.Reload) == "function" then
+		pcall(function() ctrl:Reload() end)
+	end
+	STATE.clearReloadLock(true)
+end))
 
 registerFeature("Auto Kill", {
 	name = "Auto Kill", section = combatLeft, icon = ICON.kill,
@@ -4957,26 +5588,125 @@ combatLeft:Slider({
 	Callback = function(v) OPTS.killAuraRadius = v end,
 }, "AuraRadius")
 
+local function getHbeBaseSize(part)
+	return hbeSaved[part] or part.Size
+end
+local function restoreHbe()
+	for part, size in pairs(hbeSaved) do
+		pcall(function() if part.Parent then part.Size = size end end)
+	end
+	table.clear(hbeSaved)
+end
+
 registerFeature("Hitbox Expander (HBE)", {
 	name = "Hitbox Expand", section = combatLeft, icon = ICON.bone,
 	mode = "Toggle",
 	apply = function(on)
-		if not on then
-			for part, size in pairs(hbeSaved) do
-				pcall(function() if part.Parent then part.Size = size end end)
-			end
-			table.clear(hbeSaved)
-		end
+		if not on then restoreHbe() end
 	end,
 	tick = function(dt, f)
-		if OPTS.hitboxExpand <= 0 then return end
-		local scale = 1 + OPTS.hitboxExpand / 100
+		local studs = tonumber(OPTS.hitboxExpand) or 0
+		if studs <= 0 then restoreHbe() return end
+		local extra = Vector3.new(studs, studs, studs)
 		for _, t in ipairs(getTargetChars(false)) do
-			for _, name in ipairs({ "HumanoidRootPart", "Head" }) do
-				local p = t.char:FindFirstChild(name)
-				if p and p:IsA("BasePart") then
-					if hbeSaved[p] == nil then hbeSaved[p] = p.Size end
-					pcall(function() p.Size = hbeSaved[p] * scale end)
+			for _, entry in ipairs(hbePartsFor(t)) do
+				local p = entry.part
+				if hbeSaved[p] == nil then hbeSaved[p] = p.Size end
+				local want = hbeSaved[p] + extra
+				pcall(function() if p.Size ~= want then p.Size = want end end)
+			end
+		end
+	end,
+})
+
+combatLeft:Slider({
+	Name = "Hitbox Size", Default = OPTS.hitboxExpand, Minimum = 0, Maximum = 40,
+	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
+	Callback = function(v)
+		OPTS.hitboxExpand = v
+		if v <= 0 then restoreHbe() end
+	end,
+}, "HitboxSize")
+
+combatLeft:Dropdown({
+	Name = "Hitbox Bones", Search = false, Multi = false, Required = true,
+	Options = HBE_BONE_OPTIONS, Default = 1,
+	Callback = function(v)
+		OPTS.hbeBone = v
+		restoreHbe()
+	end,
+}, "HitboxBones")
+
+-- Visualise the actual expanded hitbox in 2D (projected from the real 3D part corners).
+registerFeature("Visualise Hitbox", {
+	name = "Visualise Hitbox", section = combatLeft, icon = ICON.eye,
+	mode = "Toggle",
+	apply = function(on) if not on then hideDrawGroup("HitboxVis") end end,
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (STATE.lastHbVisTick or 0) < 0.05 then return end
+		STATE.lastHbVisTick = now
+		local studs = tonumber(OPTS.hitboxExpand) or 0
+		local cam = getCamera()
+		if not cam or studs <= 0 then hideDrawGroup("HitboxVis") return end
+		local trans = math.clamp(tonumber(OPTS.hitboxVisualTransparency) or 0.35, 0, 1)
+		local visColor = Color3.fromRGB(92, 255, 138)
+		hideDrawGroup("HitboxVis")
+		for _, t in ipairs(getTargetChars(false)) do
+			for _, entry in ipairs(hbePartsFor(t)) do
+				local name, p = entry.name, entry.part
+				do
+					local size = getHbeBaseSize(p) + Vector3.new(studs, studs, studs)
+					local cf = p.CFrame
+					local hx, hy, hz = size.X * 0.5, size.Y * 0.5, size.Z * 0.5
+					local corners = {}
+					for sx = -1, 1, 2 do
+						for sy = -1, 1, 2 do
+							for sz = -1, 1, 2 do
+								local vp, ok = cam:WorldToViewportPoint(cf * Vector3.new(sx * hx, sy * hy, sz * hz))
+								corners[#corners + 1] = ok and vp.Z > 0 and Vector2.new(vp.X, vp.Y) or nil
+							end
+						end
+					end
+					local edges = {
+						{1,2},{1,3},{1,5},{2,4},{2,6},{3,4},{3,7},
+						{4,8},{5,6},{5,7},{6,8},{7,8},
+					}
+					local prefix = "hb_" .. tostring(t.player.UserId) .. "_" .. name .. "_"
+					local drawn = 0
+					for ei, e in ipairs(edges) do
+						local a, b = corners[e[1]], corners[e[2]]
+						if a and b then
+							local k = prefix .. ei
+							setDraw(getDraw("HitboxVis", k, "Line"), {
+								From = a, To = b,
+								Color = visColor,
+								Thickness = 1, Transparency = trans,
+							})
+							drawn += 1
+						end
+					end
+					-- Around-corner / behind-camera fallback: clamp the projected
+					-- expanded hitbox to the viewport so you always see what Silent Aim
+					-- can shoot at even before the enemy fully rounds the corner.
+					if drawn == 0 then
+						local cp, ok = cam:WorldToViewportPoint(p.Position)
+						if ok then
+							local vpSize = cam.ViewportSize
+							local px = math.clamp(cp.X, 12, vpSize.X - 12)
+							local py = math.clamp(cp.Y, 12, vpSize.Y - 12)
+							local dist = math.max(1, (p.Position - cam.CFrame.Position).Magnitude)
+							local radius = math.clamp((studs * 0.5 + size.X * 0.5) / dist * vpSize.Y * 0.6, 5, 55)
+							local k = prefix .. "fallback"
+							setDraw(getDraw("HitboxVis", k, name == "Head" and "Circle" or "Square"), {
+								Position = Vector2.new(px, py),
+								Radius = radius,
+								Size = Vector2.new(radius * 2, radius * 2),
+								Color = visColor,
+								Thickness = 1, Filled = false, Transparency = trans,
+							})
+						end
+					end
 				end
 			end
 		end
@@ -4984,10 +5714,69 @@ registerFeature("Hitbox Expander (HBE)", {
 })
 
 combatLeft:Slider({
-	Name = "Hitbox Size", Default = OPTS.hitboxExpand, Minimum = 0, Maximum = 300,
-	DisplayMethod = "Round", Precision = 0, Suffix = "%",
-	Callback = function(v) OPTS.hitboxExpand = v end,
-}, "HitboxSize")
+	Name = "Visual Transparency", Default = math.floor(OPTS.hitboxVisualTransparency * 100),
+	Minimum = 0, Maximum = 100, DisplayMethod = "Round", Precision = 0, Suffix = "%",
+	Callback = function(v) OPTS.hitboxVisualTransparency = v / 100 end,
+}, "HitboxVisualTransparency")
+
+-- 3D chams over the enlarged parts (BoxHandleAdornment, see-through walls).
+local hbChamsObjs = {}
+local function clearHitboxChams()
+	for _, obj in pairs(hbChamsObjs) do
+		pcall(function() obj:Destroy() end)
+	end
+	table.clear(hbChamsObjs)
+end
+registerFeature("Visualise Hitbox Chams", {
+	name = "Visualise Hitbox Chams", section = combatLeft, icon = ICON.chams,
+	mode = "Toggle",
+	apply = function(on) if not on then clearHitboxChams() end end,
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (STATE.lastHbChamsTick or 0) < 0.1 then return end
+		STATE.lastHbChamsTick = now
+		local studs = tonumber(OPTS.hitboxExpand) or 0
+		if studs <= 0 then clearHitboxChams() return end
+		local trans = math.clamp(tonumber(OPTS.hitboxChamsTransparency) or 0.55, 0, 1)
+		local seen = {}
+		for _, t in ipairs(getTargetChars(false)) do
+			for _, entry in ipairs(hbePartsFor(t)) do
+				local name, p = entry.name, entry.part
+				local key = tostring(t.player.UserId) .. "_" .. name
+				seen[key] = true
+				local ad = hbChamsObjs[key]
+				if not ad or ad.Adornee ~= p or ad.Parent ~= p then
+					if ad then pcall(function() ad:Destroy() end) end
+					ad = Instance.new("BoxHandleAdornment")
+					ad.Name = "SoyHubHitboxChams"
+					ad.AlwaysOnTop = false
+					ad.ZIndex = 5
+					ad.Adornee = p
+					ad.Parent = p
+					hbChamsObjs[key] = ad
+				end
+				pcall(function()
+					ad.Size = getHbeBaseSize(p) + Vector3.new(studs, studs, studs)
+					ad.Color3 = Color3.fromRGB(92, 255, 138)
+					ad.Transparency = trans
+				end)
+			end
+		end
+		for key, ad in pairs(hbChamsObjs) do
+			if not seen[key] then
+				pcall(function() ad:Destroy() end)
+				hbChamsObjs[key] = nil
+			end
+		end
+	end,
+})
+registerCleanup(clearHitboxChams)
+
+combatLeft:Slider({
+	Name = "Chams Transparency", Default = math.floor(OPTS.hitboxChamsTransparency * 100),
+	Minimum = 0, Maximum = 100, DisplayMethod = "Round", Precision = 0, Suffix = "%",
+	Callback = function(v) OPTS.hitboxChamsTransparency = v / 100 end,
+}, "HitboxChamsTransparency")
 
 makeHeader(combatRight, "aiming & filters")
 
@@ -5004,27 +5793,24 @@ registerFeature("FOV Circle", {
 		local vp = getCamera() and getCamera().ViewportSize or Vector2.new(1000, 600)
 		local screenR = math.min(vp.X, vp.Y) * 0.46
 		local r = OPTS.fovRadius or 120
-		-- Draw the circle clamped to the screen so high (180/360 deg) FOV stays visible.
+		-- Full radius: at 360Â° FOV the circle extends past the screen edges on purpose.
 		circle.Position = Vector2.new(mp.X, mp.Y)
-		circle.Radius = math.min(r, screenR)
+		circle.Radius = r
 		circle.Color = pal.box
 		circle.Thickness = 1
 		circle.Filled = false
 		circle.Transparency = 0.55
 		circle.Visible = true
 		if label then
-			if r > screenR then
-				local pxPerDeg = vp.X / math.max(30, getCamera().FieldOfView)
-				local deg = math.min(360, math.floor(r / pxPerDeg))
-				label.Text = "FOV " .. deg .. "° (360° behind included)"
-				label.Position = Vector2.new(vp.X * 0.5, 26)
-				label.Color = pal.box
-				label.Size = 14
-				label.Center = true
-				label.Visible = true
-			else
-				label.Visible = false
-			end
+			local pxPerDeg = vp.X / math.max(30, getCamera().FieldOfView)
+			local deg = math.min(360, math.floor(r / pxPerDeg + 0.5))
+			if r >= 8000 then deg = 360 end
+			label.Text = r > screenR and ("FOV " .. deg .. "Â° (360Â° behind included)") or ("FOV " .. deg .. "Â°")
+			label.Position = Vector2.new(vp.X * 0.5, 26)
+			label.Color = pal.box
+			label.Size = 14
+			label.Center = true
+			label.Visible = true
 		end
 	end,
 })
@@ -5058,7 +5844,15 @@ combatRight:Toggle({
 	Callback = function(v) OPTS.visibilityCheck = v end,
 }, "AimVisibilityCheck")
 
-registerFeature("No Recoil & No Spread", {
+-- Fast Bullet / Insta Hit: folds instant hitscan convergence into Silent Aim
+-- (all pellets to one authoritative aim point, zero spread/recoil, capped fast fire).
+registerFeature("Fast Bullet / Insta Hit", {
+	name = "Fast Bullet / Instahit", section = combatRight, icon = ICON.speed,
+	mode = "Toggle",
+	apply = function(on) applyWeaponMods() end,
+})
+
+registerFeature("No Recoil", {
 	name = "No Recoil", section = combatRight, icon = ICON.norecoil,
 	mode = "Toggle",
 	tick = function(dt, f)
@@ -5077,6 +5871,12 @@ registerFeature("No Recoil & No Spread", {
 		end
 		recoilLastPitch = pitch
 	end,
+})
+
+registerFeature("No Spread", {
+	name = "No Spread", section = combatRight, icon = ICON.aim,
+	mode = "Toggle",
+	apply = function(on) applyWeaponMods() end,
 })
 
 registerFeature("Wallbang / Penetration", {
@@ -5365,13 +6165,77 @@ registerFeature("Noclip", {
 
 makeHeader(moveRight, "jumping & teleport")
 
+-- ROB RUNNER gates jumps with MovementController's u74 timestamp (upvalue 11 of
+-- onJumpRequest, shared with step). Zero it and call the game's own Jump() so
+-- the custom movement physics actually launches every jump.
+local infJumpConn = nil
+local infJumpHoldStart = 0
+local infJumpLastLaunch = 0
+local function getJumpApi()
+	if STATE.jumpApi then return STATE.jumpApi end
+	local ok, mc = pcall(function()
+		return require(LocalPlayer.PlayerScripts.Client.Controllers.MovementController)
+	end)
+	if not ok or type(mc) ~= "table" or type(mc.Jump) ~= "function" then return nil end
+	local onReq = debug.getupvalue(mc.Jump, 2)
+	if type(onReq) ~= "function" then return nil end
+	local cdIdx
+	for i = 1, debug.getinfo(onReq).nups do
+		local v = debug.getupvalue(onReq, i)
+		if type(v) == "number" and v > 100 and v < os.clock() + 5 then cdIdx = i break end
+	end
+	STATE.jumpApi = { mc = mc, onReq = onReq, cdIdx = cdIdx }
+	return STATE.jumpApi
+end
 registerFeature("Infinite Jump", {
 	name = "Inf. Jump", section = moveRight, icon = ICON.jump,
 	mode = "Toggle",
+	apply = function(on)
+		if infJumpConn then pcall(function() infJumpConn:Disconnect() end); infJumpConn = nil end
+		if not on then return end
+		infJumpConn = UserInputService.JumpRequest:Connect(function()
+			local api = getJumpApi()
+			local h = getHumanoid()
+			if h then pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end) end
+			if api then
+				if api.cdIdx then pcall(function() debug.setupvalue(api.onReq, api.cdIdx, 0) end) end
+				pcall(function() api.mc.Jump(api.mc) end)
+			end
+		end)
+		registerCleanup(infJumpConn)
+	end,
 	tick = function(dt, f)
-		local h = getHumanoid()
-		if h and h:GetState() == Enum.HumanoidStateType.Landed then
+		local api = getJumpApi()
+		if api and api.cdIdx then pcall(function() debug.setupvalue(api.onReq, api.cdIdx, 0) end) end
+		local h, root = getHumanoid(), getRoot()
+		if not h or not root then return end
+		local now = os.clock()
+		local holding = UserInputService:IsKeyDown(Enum.KeyCode.Space)
+		if holding then
+			-- Hold Space to fly: continuous lift + movement-only horizontal velocity
+			-- cancels knockback/pushback so you climb smoothly.
+			if infJumpHoldStart == 0 then infJumpHoldStart = now end
+			if now - infJumpLastLaunch >= 0.12 then
+				infJumpLastLaunch = now
+				pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end)
+				if api then pcall(function() api.mc.Jump(api.mc) end) end
+			end
+			local vel = root.AssemblyLinearVelocity
+			local move = h.MoveDirection
+			local horiz = move.Magnitude > 0.1 and move.Unit * h.WalkSpeed
+				or Vector3.new(vel.X, 0, vel.Z) * 0.35
+			pcall(function()
+				root.AssemblyLinearVelocity = Vector3.new(horiz.X, math.max(vel.Y, 32), horiz.Z)
+			end)
+			return
+		end
+		infJumpHoldStart = 0
+		local grounded = h:GetState() == Enum.HumanoidStateType.Landed
+			or h:GetState() == Enum.HumanoidStateType.Running
+		if grounded and now - infJumpLastLaunch >= 0.08 then
+			infJumpLastLaunch = now
 			pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end)
+			if api then pcall(function() api.mc.Jump(api.mc) end) end
 		end
 	end,
 })
@@ -5526,7 +6390,7 @@ function clearEsp()
 	end
 end
 
-local function setDraw(d, props)
+function setDraw(d, props)
 	if not d then return end
 	for k, v in pairs(props) do
 		pcall(function() d[k] = v end)
@@ -5566,25 +6430,28 @@ function updateEsp()
 				local botVp, inBot = c:WorldToViewportPoint(feetP)
 				if inTop and inBot and topVp.Z > 0 and botVp.Z > 0 then
 					idx += 1
-					-- Wardrobe-aware bounds: include custom outfit MeshParts (Body1/Body2/
-					-- AttachmentPart/Handle/HeadGuard) so boxes fit what the player wears.
-					local minX, minY = math.min(topVp.X, botVp.X) - 12, math.min(topVp.Y, botVp.Y) - 8
-					local maxX, maxY = math.max(topVp.X, botVp.X) + 12, math.max(topVp.Y, botVp.Y) + 8
+					-- Wardrobe-aware bounds: core body + nearby outfit meshes only, so
+					-- held guns/cargo never blow the box up into a huge splotch.
+					local minX, minY = math.min(topVp.X, botVp.X) - 6, math.min(topVp.Y, botVp.Y) - 5
+					local maxX, maxY = math.max(topVp.X, botVp.X) + 6, math.max(topVp.Y, botVp.Y) + 5
+					local rootPos = root.Position
 					for _, part in ipairs(t.char:GetDescendants()) do
-						if part:IsA("BasePart") and part.Transparency < 0.95 and not GEAR_EXCLUDE[part.Name] then
-							local vp, onScreen = c:WorldToViewportPoint(part.Position)
-							if onScreen and vp.Z > 0 then
-								local partDist = math.max(1, (c.CFrame.Position - part.Position).Magnitude)
-								local pad = math.clamp(part.Size.Magnitude * 100 / partDist, 1, 22)
-								if vp.X - pad < minX then minX = vp.X - pad end
-								if vp.X + pad > maxX then maxX = vp.X + pad end
-								if vp.Y - pad < minY then minY = vp.Y - pad end
-								if vp.Y + pad > maxY then maxY = vp.Y + pad end
+						if part:IsA("BasePart") and part.Transparency < 0.9 and not GEAR_EXCLUDE[part.Name] then
+							if (part.Position - rootPos).Magnitude <= 5 then
+								local vp, onScreen = c:WorldToViewportPoint(part.Position)
+								if onScreen and vp.Z > 0 then
+									local partDist = math.max(1, (c.CFrame.Position - part.Position).Magnitude)
+									local pad = math.clamp(part.Size.Magnitude * 40 / partDist, 1, 8)
+									if vp.X - pad < minX then minX = vp.X - pad end
+									if vp.X + pad > maxX then maxX = vp.X + pad end
+									if vp.Y - pad < minY then minY = vp.Y - pad end
+									if vp.Y + pad > maxY then maxY = vp.Y + pad end
+								end
 							end
 						end
 					end
-					local h = math.clamp(maxY - minY, 26, 620)
-					local w = math.clamp(maxX - minX, 14, 280)
+					local h = math.clamp(maxY - minY, 24, 420)
+					local w = math.clamp(maxX - minX, 12, 160)
 					local cx = (minX + maxX) * 0.5
 					local cy = (minY + maxY) * 0.5
 					local x0, x1 = cx - w * 0.5, cx + w * 0.5
@@ -5600,10 +6467,12 @@ function updateEsp()
 					local distColNow = visible and (OPTS.espDistanceColorVisible or distCol) or (OPTS.espDistanceColorHidden or distCol)
 					local headDotColNow = visible and (OPTS.espHeadDotColorVisible or headDotCol) or (OPTS.espHeadDotColorHidden or headDotCol)
 
-					-- BOX STYLES (clean, never splotchy)
+					-- BOX STYLES (respect visible / hidden colors; crisp, never splotchy)
 					local key = "u" .. tostring(t.player.UserId) .. "_"
+					local boxTrans = visible and 0 or 0.35
+					local boxThick = math.max(1, math.min(2, pal.thickness or 1))
 					if boxStyle == "Corner" then
-						local g = math.clamp(math.min(w, h) * 0.22, 5, 16)
+						local g = math.clamp(math.min(w, h) * 0.22, 5, 14)
 						local segs = {
 							{ Vector2.new(x0, y0 + g), Vector2.new(x0, y0), Vector2.new(x0 + g, y0) },
 							{ Vector2.new(x1 - g, y0), Vector2.new(x1, y0), Vector2.new(x1, y0 + g) },
@@ -5614,8 +6483,8 @@ function updateEsp()
 							for pi = 1, 2 do
 								local k = key .. "c" .. si .. pi
 								setDraw(getDraw("ESP", k, "Line"), {
-									From = pts[pi], To = pts[pi + 1], Color = pal.box,
-									Thickness = pal.thickness, Transparency = 0,
+									From = pts[pi], To = pts[pi + 1], Color = boxColNow,
+									Thickness = boxThick, Transparency = boxTrans,
 								})
 								used[k] = true
 							end
@@ -5624,14 +6493,14 @@ function updateEsp()
 						local k = key .. "box"
 						setDraw(getDraw("ESP", k, "Square"), {
 							Position = Vector2.new(x0, y0), Size = Vector2.new(w, h),
-							Color = pal.box, Thickness = pal.thickness, Filled = false, Transparency = 0,
+							Color = boxColNow, Thickness = boxThick, Filled = false, Transparency = boxTrans,
 						})
 						used[k] = true
 						if boxStyle == "Double" then
 							local k2 = key .. "box2"
 							setDraw(getDraw("ESP", k2, "Square"), {
 								Position = Vector2.new(x0 + 2, y0 + 2), Size = Vector2.new(math.max(2, w - 4), math.max(2, h - 4)),
-								Color = boxColNow:Lerp(Color3.new(1, 1, 1), 0.35), Thickness = 1, Filled = false, Transparency = 0.15,
+								Color = boxColNow:Lerp(Color3.new(1, 1, 1), 0.35), Thickness = 1, Filled = false, Transparency = boxTrans + 0.15,
 							})
 							used[k2] = true
 						end
@@ -5639,8 +6508,8 @@ function updateEsp()
 						for _, bar in ipairs({ { Vector2.new(x0, y0), Vector2.new(x1, y0) }, { Vector2.new(x0, y1), Vector2.new(x1, y1) } }) do
 							local k = key .. "m" .. tostring(bar[1].Y)
 							setDraw(getDraw("ESP", k, "Line"), {
-								From = bar[1], To = bar[2], Color = pal.box,
-								Thickness = pal.thickness, Transparency = 0,
+								From = bar[1], To = bar[2], Color = boxColNow,
+								Thickness = boxThick, Transparency = boxTrans,
 							})
 							used[k] = true
 						end
@@ -5662,26 +6531,40 @@ function updateEsp()
 						used[kFill] = true
 					end
 
-					-- NAME STYLES
-					if nameStyle ~= "None" then
+					-- NAME ESP (DisplayName) + USERNAME ESP (@Name), stacked cleanly above the box
+					local labelY = y0 - 14
+					local displayName = t.player.DisplayName or t.player.Name
+					if OPTS.espName ~= false and nameStyle ~= "None" then
 						local k = key .. "name"
 						local label
 						if nameStyle == "Clean" then
-							label = t.player.Name .. "  " .. math.floor(t.hum.Health)
+							label = displayName .. "  " .. math.floor(t.hum.Health)
 						elseif nameStyle == "Tagged" then
 							local myTeam = LocalPlayer and LocalPlayer:GetAttribute("Team") or "P"
 							local tag = myTeam == "Criminals" and "CRM" or (myTeam == "Police" and "POL" or "ENEMY")
-							label = "[" .. tag .. "] " .. t.player.Name
+							label = "[" .. tag .. "] " .. displayName
 						elseif nameStyle == "Detailed" then
-							label = t.player.Name .. " | " .. math.floor(t.hum.Health) .. "hp | " .. math.floor(dist) .. "m"
+							label = displayName .. " | " .. math.floor(t.hum.Health) .. "hp | " .. math.floor(dist) .. "m"
 						else
-							label = t.player.Name
+							label = displayName
 						end
 						setDraw(getDraw("ESP", k, "Text"), {
-							Text = label, Position = Vector2.new(cx, y0 - 14),
-							Color = pal.text, Size = 12, Font = font, Outline = true, Center = true, Transparency = 0,
+							Text = label, Position = Vector2.new(cx, labelY),
+							Color = nameColNow, Size = 12, Font = font, Outline = true, Center = true,
+							Transparency = visible and 0 or 0.25,
 						})
 						used[k] = true
+						labelY -= 13
+					end
+					if OPTS.espUsername ~= false then
+						local ku = key .. "username"
+						setDraw(getDraw("ESP", ku, "Text"), {
+							Text = "@" .. tostring(t.player.Name), Position = Vector2.new(cx, labelY),
+							Color = nameColNow, Size = 10, Font = font, Outline = true, Center = true,
+							Transparency = visible and 0.1 or 0.4,
+						})
+						used[ku] = true
+						labelY -= 12
 					end
 
 					-- EQUIPPED WEAPON (crisp accented tag above name)
@@ -5690,11 +6573,12 @@ function updateEsp()
 						if wname then
 							local k = key .. "weapon"
 							setDraw(getDraw("ESP", k, "Text"), {
-								Text = "[" .. wname .. "]", Position = Vector2.new(cx, y0 - 27),
-								Color = appearance.accent or pal.box, Size = 9, Font = font,
-								Outline = true, Center = true, Transparency = 0,
+								Text = "[" .. wname .. "]", Position = Vector2.new(cx, labelY),
+								Color = appearance.accent or boxColNow, Size = 9, Font = font,
+								Outline = true, Center = true, Transparency = visible and 0 or 0.3,
 							})
 							used[k] = true
+							labelY -= 11
 						end
 					end
 
@@ -5703,9 +6587,10 @@ function updateEsp()
 					if carried then
 						local kc = key .. "carried"
 						setDraw(getDraw("ESP", kc, "Text"), {
-							Text = "[" .. carried .. "]", Position = Vector2.new(cx, y0 - 40),
+							Text = "[" .. carried .. "]", Position = Vector2.new(cx, labelY),
 							Color = CARGO_COLORS[carried] or Color3.fromRGB(255, 200, 100),
-							Size = 10, Font = font, Outline = true, Center = true, Transparency = 0,
+							Size = 10, Font = font, Outline = true, Center = true,
+							Transparency = visible and 0 or 0.3,
 						})
 						used[kc] = true
 					end
@@ -5715,7 +6600,8 @@ function updateEsp()
 						local k = key .. "dist"
 						setDraw(getDraw("ESP", k, "Text"), {
 							Text = math.floor(dist) .. "m", Position = Vector2.new(cx, y1 + 5),
-							Color = pal.dim or pal.box, Size = 9, Font = font, Outline = true, Center = true, Transparency = 0,
+							Color = distColNow or pal.dim or pal.box, Size = 9, Font = font, Outline = true, Center = true,
+							Transparency = visible and 0 or 0.35,
 						})
 						used[k] = true
 					end
@@ -5725,35 +6611,10 @@ function updateEsp()
 						local k = key .. "head"
 						setDraw(getDraw("ESP", k, "Circle"), {
 							Position = Vector2.new(topVp.X, topVp.Y), Radius = 2.5,
-							Color = pal.text, Thickness = 1.5, Filled = true, Transparency = 0,
+							Color = headDotColNow or pal.text, Thickness = 1.5, Filled = true,
+							Transparency = visible and 0 or 0.35,
 						})
 						used[k] = true
-					end
-
-					-- EXPANDED HITBOX VISUALISATION
-					if OPTS.hitboxExpand and OPTS.hitboxExpand > 0 then
-						local scale = 1 + OPTS.hitboxExpand / 100
-						local radius = math.clamp(0.65 * scale / maxDist * vpSize.Y * 0.9, 3, 42)
-						local kh = key .. "hitbox"
-						setDraw(getDraw("ESP", kh, "Circle"), {
-							Position = Vector2.new(topVp.X, topVp.Y),
-							Radius = radius,
-							Color = Color3.fromRGB(90, 255, 170),
-							Thickness = 1,
-							Filled = false,
-							Transparency = 0,
-						})
-						used[kh] = true
-						local kb = key .. "hitboxbody"
-						setDraw(getDraw("ESP", kb, "Square"), {
-							Position = Vector2.new(cx - w * scale * 0.35, y0 + h * 0.22),
-							Size = Vector2.new(w * scale * 0.7, h * 0.62),
-							Color = Color3.fromRGB(70, 220, 255),
-							Thickness = 1,
-							Filled = false,
-							Transparency = 0.2,
-						})
-						used[kb] = true
 					end
 
 					-- TRACERS
@@ -5761,8 +6622,8 @@ function updateEsp()
 						local k = key .. "tracer"
 						setDraw(getDraw("ESP", k, "Line"), {
 							From = Vector2.new(vpSize.X * 0.5, vpSize.Y), To = Vector2.new(cx, y1),
-							Color = pal.box:Lerp(Color3.fromRGB(255,255,255), 0.15),
-							Thickness = 1, Transparency = 0.4,
+							Color = tracerColNow or pal.box,
+							Thickness = 1, Transparency = visible and 0.35 or 0.6,
 						})
 						used[k] = true
 					end
@@ -5801,8 +6662,8 @@ function updateEsp()
 								boneIdx += 1
 								local k = key .. "s" .. boneIdx
 								setDraw(getDraw("ESP", k, "Line"), {
-									From = pA, To = pB, Color = pal.box:Lerp(Color3.fromRGB(255,255,255), 0.25),
-									Thickness = 1.5, Transparency = 0.08,
+									From = pA, To = pB, Color = skelColNow or pal.box,
+									Thickness = 1, Transparency = visible and 0.1 or 0.45,
 								})
 								used[k] = true
 							end
@@ -6096,6 +6957,8 @@ visualLeft:Dropdown({
 	Options = { "Corner", "Full", "Double", "Minimal", "None" }, Default = 1,
 	Callback = function(v) OPTS.espBoxStyle = v end,
 }, "EspBoxStyle")
+visualLeft:Toggle({ Name = "Name ESP", Default = OPTS.espName, Callback = function(v) OPTS.espName = v end }, "EspName")
+visualLeft:Toggle({ Name = "Username ESP", Default = OPTS.espUsername, Callback = function(v) OPTS.espUsername = v end }, "EspUsername")
 visualLeft:Dropdown({
 	Name = "Name Style", Search = false, Multi = false, Required = true,
 	Options = { "Clean", "Tagged", "Detailed", "Minimal", "None" }, Default = 1,
@@ -6760,46 +7623,94 @@ function getTrollRoot()
 	return c and c:FindFirstChild("HumanoidRootPart") or nil
 end
 
--- Extra toggleable "Kill All": brings headshot bullets to every valid enemy at once
-registerFeature("Kill All", {
-	name = "Kill All", section = trollLeft, icon = ICON.kill,
-	mode = "Toggle",
-	tick = function(dt, f)
-		local now = os.clock()
-		local fire = GAME_HOOKS.getWeaponFireInfo()
-		local interval = math.max(0.08, math.min((fire and fire.interval) or 0.15, 0.20))
-		if now - (OPTS.lastKillAll or 0) < interval then return end
-		local c = getCamera()
-		if not c then return end
-		local origin = c.CFrame.Position
-		local hits = {}
-		local targets = {}
-		for _, t in ipairs(getTargetChars(false)) do
-			local head = getAimPart(t, "Head")
-			if head and t.hum and t.hum.Health > 0 then
-				local d = (head.Position - origin).Magnitude
-				if d <= 1500 then
-					local dir = head.Position - origin
-					if dir.Magnitude > 0.01 then
-						table.insert(hits, { Direction = dir.Unit, Hit = head, Position = head.Position })
-						table.insert(targets, t)
-					end
+-- "Kill All": authoritative multi-target bullet volley to EVERY reachable player,
+-- never the local user. Uses the same Fire remote / hitsArray format as Silent Aim
+-- so the server validates real Head + torso part hits at full aim/ESP range.
+local killAllShotAt = 0
+local function killAllVolley()
+	local c = getCamera()
+	if not c then return 0 end
+	local origin = c.CFrame.Position
+	local maxRange = math.max(tonumber(OPTS.killAllRange) or 20000,
+		tonumber(OPTS.aimMaxDist) or 20000, tonumber(OPTS.espMaxDist) or 3000)
+	local hits, targets = {}, {}
+	local selfChar = getChar()
+	for _, t in ipairs(getTargetChars(false)) do
+		-- Hard safety: never target, damage, or fire at the user running Kill All.
+		if t.player == LocalPlayer or t.char == selfChar then continue end
+		if not t.hum or t.hum.Health <= 0 then continue end
+		local parts = {}
+		local head = getAimPart(t, "Head")
+		local torso = t.char:FindFirstChild("UpperTorso") or t.char:FindFirstChild("Torso") or t.root
+		if head then table.insert(parts, head) end
+		if torso and torso ~= head then table.insert(parts, torso) end
+		for _, part in ipairs(parts) do
+			local d = (part.Position - origin).Magnitude
+			if d <= maxRange then
+				local delta = part.Position - origin
+				if delta.Magnitude > 0.01 then
+					table.insert(hits, { Direction = delta.Unit, Hit = part, Position = part.Position })
 				end
 			end
 		end
-		if #hits == 0 then return end
-		OPTS.lastKillAll = now
-		local weaponId = GAME_HOOKS.getEquippedWeaponId()
-		if weaponId and GAME_HOOKS.fireRemote then
-			pcall(function()
-				GAME_HOOKS.fireRemote:FireServer(weaponId, origin, hits,
-					{ Sliding = false, Airborne = false })
-			end)
-		else
-			for _, t in ipairs(targets) do attemptDamage(t, 45) end
+		if #parts > 0 then table.insert(targets, t) end
+	end
+	if #hits == 0 then return 0 end
+	local weaponId = GAME_HOOKS.getEquippedWeaponId()
+	if not weaponId or not GAME_HOOKS.fireRemote then
+		-- No weapon equipped: last-resort local damage attempt (never on self).
+		for _, t in ipairs(targets) do
+			if t.player ~= LocalPlayer then attemptDamage(t, 60) end
+		end
+		return #targets
+	end
+	-- Keep the magazine non-empty so the server never rejects the volley.
+	local store = GAME_HOOKS.clientStore
+	if store and STATE.refillMag then
+		pcall(function()
+			local ammo = store.Get("Ammo")
+			if type(ammo) == "table" and type(ammo.Mag) == "number" and ammo.Mag <= 0 then
+				STATE.refillMag()
+			end
+		end)
+	end
+	pcall(function()
+		GAME_HOOKS.fireRemote:FireServer(weaponId, origin, hits,
+			{ Sliding = false, Airborne = false })
+	end)
+	return #targets
+end
+
+registerFeature("Kill All", {
+	name = "Kill All", section = trollLeft, icon = ICON.kill,
+	mode = "Toggle",
+	apply = function(on)
+		if on and OPTS.killAllLoop == false then
+			killAllShotAt = os.clock()
+			killAllVolley()
 		end
 	end,
+	tick = function(dt, f)
+		if OPTS.killAllLoop == false then return end
+		local now = os.clock()
+		local fire = GAME_HOOKS.getWeaponFireInfo()
+		local interval = math.max(0.12, math.min((fire and fire.interval) or 0.15, 0.25))
+		if now - killAllShotAt < interval then return end
+		killAllShotAt = now
+		killAllVolley()
+	end,
 })
+
+trollLeft:Toggle({
+	Name = "Kill All Loop", Default = OPTS.killAllLoop,
+	Callback = function(v) OPTS.killAllLoop = v end,
+}, "KillAllLoop")
+
+trollLeft:Slider({
+	Name = "Kill All Range", Default = OPTS.killAllRange, Minimum = 100, Maximum = 20000,
+	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
+	Callback = function(v) OPTS.killAllRange = v end,
+}, "KillAllRange")
 
 local trollSaved = {}
 local cageParts = {}
@@ -7150,6 +8061,7 @@ makeHeader(hvhLeft, "anti-aim / defense")
 makeHint(hvhLeft, "hvh", "Client-side defensive & angle manipulation. Visual spin/jitter uses your character rig, never the camera.")
 
 local aaBodyGyro = nil
+local aaRandNext, aaRandYaw, aaRandPitch = 0, 0, 0
 local function aaPitchAngle()
 	local m = OPTS.aaPitch or "None"
 	if m == "Down" then return math.rad(89) end
@@ -7208,10 +8120,23 @@ registerFeature("Anti-Aim", {
 			yawAngle = baseYaw - math.rad(90)
 		elseif mode == "Static" then
 			yawAngle = baseYaw + math.rad(OPTS.aaYawOffset or 0)
+		elseif mode == "Randomised" then
+			-- Constantly spam fresh random pitch + yaw. Insanity slider controls both
+			-- how wide the angles swing and how fast they snap.
+			local now = os.clock()
+			local insanity = math.clamp(tonumber(OPTS.aaInsanity) or 6, 1, 10)
+			local rate = math.max(2, (OPTS.antiAimSpeed or 1) * insanity * 4)
+			if now >= aaRandNext then
+				aaRandNext = now + 1 / rate
+				local spread = insanity / 10
+				aaRandYaw = baseYaw + (math.random() * 2 - 1) * math.pi * (0.25 + 0.75 * spread)
+				aaRandPitch = math.rad((math.random() * 2 - 1) * (15 + 74 * spread))
+			end
+			yawAngle = aaRandYaw
 		else
 			yawAngle = baseYaw + math.pi * 0.5
 		end
-		local pitch = aaPitchAngle()
+		local pitch = (mode == "Randomised") and aaRandPitch or aaPitchAngle()
 		if aaBodyGyro then
 			pcall(function() aaBodyGyro.CFrame = CFrame.new(root.Position) * CFrame.Angles(pitch, yawAngle, 0) end)
 		end
@@ -7220,7 +8145,7 @@ registerFeature("Anti-Aim", {
 
 hvhLeft:Dropdown({
 	Name = "AA Mode", Search = false, Multi = false, Required = true,
-	Options = { "Jitter", "Spin", "Spinbot (Slow)", "Spinbot (Fast)", "Reverse", "Snap", "Left", "Right", "Static" }, Default = 4,
+	Options = { "Jitter", "Spin", "Spinbot (Slow)", "Spinbot (Fast)", "Reverse", "Snap", "Left", "Right", "Static", "Randomised" }, Default = 4,
 	Callback = function(v) OPTS.antiAimMode = v end,
 }, "AntiAimMode")
 hvhLeft:Dropdown({
@@ -7238,6 +8163,11 @@ hvhLeft:Slider({
 	DisplayMethod = "Value", Precision = 1, Suffix = "x",
 	Callback = function(v) OPTS.antiAimSpeed = v end,
 }, "AntiAimSpeed")
+hvhLeft:Slider({
+	Name = "AA Randomised Insanity", Default = OPTS.aaInsanity or 6, Minimum = 1, Maximum = 10,
+	DisplayMethod = "Round", Precision = 0, Suffix = "/10",
+	Callback = function(v) OPTS.aaInsanity = v end,
+}, "AAInsanity")
 hvhLeft:Toggle({ Name = "Show Anti-Aim (Local)", Default = true, Callback = function(v)
 	OPTS.aaShowLocal = v
 	local hum = getHumanoid()
@@ -7252,6 +8182,47 @@ registerFeature("Anti-Hit / Anti-Backtrack", {
 		local c, h = getChar(), getHumanoid()
 		if c then pcall(function() c:SetAttribute("Ragdoll", false) end) end
 		if h and h.PlatformStand then pcall(function() h.PlatformStand = false end) end
+	end,
+})
+
+-- Unkillable / God Mode: combines local damage/downed/ragdoll lockdown with the
+-- confirmed server-side escape endpoints (Player.Respawn + Team.ToHQ) so other
+-- scripts (or the game) cannot keep you downed, jailed or dead.
+registerFeature("Unkillable / God Mode", {
+	name = "Unkillable / God Mode", section = hvhLeft, icon = ICON.admin,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (OPTS.lastGodTick or 0) < 0.05 then return end
+		OPTS.lastGodTick = now
+		local c, h, root = getChar(), getHumanoid(), getRoot()
+		if c then
+			pcall(function()
+				if c:GetAttribute("Downed") == true then c:SetAttribute("Downed", false) end
+				if c:GetAttribute("Ragdoll") == true then c:SetAttribute("Ragdoll", false) end
+				if c:GetAttribute("Dead") == true then c:SetAttribute("Dead", false) end
+			end)
+		end
+		if h then
+			pcall(function()
+				if h.PlatformStand then h.PlatformStand = false end
+				if h.Health < h.MaxHealth then h.Health = h.MaxHealth end
+			end)
+		end
+		if root and root.Velocity.Magnitude > 120 then
+			pcall(function() root.Velocity = Vector3.zero end)
+		end
+		pcall(function()
+			if LocalPlayer:GetAttribute("Selected") ~= false then LocalPlayer:SetAttribute("Selected", false) end
+		end)
+		local jailed = LocalPlayer:GetAttribute("Jailed") == true
+			or (tonumber(LocalPlayer:GetAttribute("JailUntil")) or 0) > os.time()
+		local downed = c and c:GetAttribute("Downed") == true or false
+		if (jailed or downed or (h and h.Health <= 0)) and now - (OPTS.lastGodEsc or 0) > 1.2 then
+			OPTS.lastGodEsc = now
+			if jailed or downed then pcall(function() GAME_HOOKS.netInvoke("Player.Respawn") end) end
+			pcall(function() GAME_HOOKS.netInvoke("Team.ToHQ") end)
+		end
 	end,
 })
 
@@ -7973,42 +8944,52 @@ wrapFeature("Instant Interact", function(on)
 	end
 end)
 
-local savedWeapons = {}
-wrapFeature("No Recoil & No Spread", function(on)
+local savedRecoil = {}
+wrapFeature("No Recoil", function(on)
 	local cfgs = GAME_HOOKS.weaponConfigs and GAME_HOOKS.weaponConfigs.List
 	if not cfgs then return end
 	if on then
 		for id, w in pairs(cfgs) do
-			if type(w) == "table" and not savedWeapons[id] then
-				local rec = type(w.Recoil) == "table" and w.Recoil or nil
-				savedWeapons[id] = {
-					HipSpread = w.HipSpread, AimSpread = w.AimSpread,
-					SpreadPerShot = w.SpreadPerShot, MaxSpread = w.MaxSpread,
-					RecoilVertical = rec and rec.Vertical, RecoilHorizontal = rec and rec.Horizontal,
-				}
-				pcall(function()
-					w.HipSpread = 0; w.AimSpread = 0; w.SpreadPerShot = 0; w.MaxSpread = 0
-					if rec then rec.Vertical = 0; rec.Horizontal = 0 end
-				end)
+			local rec = type(w) == "table" and type(w.Recoil) == "table" and w.Recoil or nil
+			if rec and savedRecoil[id] == nil then
+				savedRecoil[id] = { Vertical = rec.Vertical, Horizontal = rec.Horizontal }
+				pcall(function() rec.Vertical = 0; rec.Horizontal = 0 end)
 			end
 		end
 	else
-		for id, saved in pairs(savedWeapons) do
+		for id, saved in pairs(savedRecoil) do
+			local rec = type(cfgs[id]) == "table" and cfgs[id].Recoil or nil
+			if rec then pcall(function() rec.Vertical = saved.Vertical; rec.Horizontal = saved.Horizontal end) end
+		end
+		table.clear(savedRecoil)
+	end
+end)
+
+local savedSpread = {}
+wrapFeature("No Spread", function(on)
+	local cfgs = GAME_HOOKS.weaponConfigs and GAME_HOOKS.weaponConfigs.List
+	if not cfgs then return end
+	if on then
+		for id, w in pairs(cfgs) do
+			if type(w) == "table" and savedSpread[id] == nil then
+				savedSpread[id] = {
+					HipSpread = w.HipSpread, AimSpread = w.AimSpread,
+					SpreadPerShot = w.SpreadPerShot, MaxSpread = w.MaxSpread,
+				}
+				pcall(function() w.HipSpread = 0; w.AimSpread = 0; w.SpreadPerShot = 0; w.MaxSpread = 0 end)
+			end
+		end
+	else
+		for id, saved in pairs(savedSpread) do
 			local w = cfgs[id]
 			if w then
 				pcall(function()
-					w.HipSpread = saved.HipSpread
-					w.AimSpread = saved.AimSpread
-					w.SpreadPerShot = saved.SpreadPerShot
-					w.MaxSpread = saved.MaxSpread
-					if type(w.Recoil) == "table" then
-						w.Recoil.Vertical = saved.RecoilVertical
-						w.Recoil.Horizontal = saved.RecoilHorizontal
-					end
+					w.HipSpread = saved.HipSpread; w.AimSpread = saved.AimSpread
+					w.SpreadPerShot = saved.SpreadPerShot; w.MaxSpread = saved.MaxSpread
 				end)
 			end
 		end
-		table.clear(savedWeapons)
+		table.clear(savedSpread)
 	end
 end)
 
@@ -8018,20 +8999,27 @@ do
 	if fr then
 		local orig
 		local hookOk, hookErr = pcall(function()
-			orig = hookmetamethod(fr, "__namecall", function(self, method, ...)
+			orig = hookmetamethod(fr, "__namecall", function(self, ...)
+				local method = getnamecallmethod()
 				if self == fr and method == "FireServer" then
 					local args = { ... }
 					local silent = FEATURES["Silent Aim"] and FEATURES["Silent Aim"].active
+					local insta = OPTS.instaHit == true
 					local wall = FEATURES["Wallbang / Penetration"] and FEATURES["Wallbang / Penetration"].active
 					local magic = FEATURES["Magic Bullet"] and FEATURES["Magic Bullet"].active
 					local manip = FEATURES["Bullet Manipulator"] and FEATURES["Bullet Manipulator"].active
-					if not checkcaller() and (silent or wall or magic or manip) and type(args[2]) == "Vector3" and type(args[3]) == "table" then
+					local hitsArray = type(args[3]) == "table" and args[3] or nil
+					if hitsArray and typeof(args[2]) == "Vector3" then
+						STATE.fireHookCalls = (STATE.fireHookCalls or 0) + 1
+					end
+					if not checkcaller() and (silent or insta or wall or magic or manip) and typeof(args[2]) == "Vector3" and hitsArray then
 						local origin = args[2]
-						local target = currentAim and currentAim.part
-						if not target then
-							local best = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius)
-							target = best and best.part
+						local mp = UserInputService:GetMouseLocation()
+						local best = nearestTarget(mp, OPTS.fovRadius)
+						if not best and currentAim then
+							best = currentAim
 						end
+						local target = best and best.part
 						if magic and OPTS.backtrack and FEATURES["Backtrack"] and FEATURES["Backtrack"].active then
 							for _, list in pairs(backtrackHistory) do
 								local rec = list[#list]
@@ -8039,26 +9027,52 @@ do
 							end
 						end
 						if target and target.Parent then
-							local delta = target.Position - origin
+							-- Aim at the REAL server-valid part center. HBE only resizes parts on
+							-- the client, so aiming at an offset point inside the expanded visual
+							-- box misses on the server and produces invalid shots / no damage.
+							local aimPoint = target.Position
+							local cam = getCamera()
+							local studs = tonumber(OPTS.hitboxExpand) or 0
+							if studs > 0 and cam and best and best.target and not OPTS.visibilityCheck then
+								-- Tiny <= 0.25-stud nudge toward the camera so a shot grazing a
+								-- corner still lands inside the real hitbox on the server.
+								local toward = cam.CFrame.Position - aimPoint
+								if toward.Magnitude > 0.01 and raycastVisible(cam.CFrame.Position, aimPoint, best.target.char) == false then
+									aimPoint = aimPoint + toward.Unit * 0.25
+								end
+							end
+							local delta = aimPoint - origin
 							if delta.Magnitude > 0.01 then
-								local hits = { { Direction = delta.Unit, Hit = target, Position = target.Position } }
+								local dir = delta.Unit
+								-- Every pellet converges on the same authoritative aim point.
+								for i = 1, #hitsArray do
+									local entry = type(hitsArray[i]) == "table" and hitsArray[i] or {}
+									entry.Direction = dir
+									entry.Hit = target
+									entry.Position = aimPoint
+									hitsArray[i] = entry
+								end
+								if #hitsArray == 0 then
+									hitsArray[1] = { Direction = dir, Hit = target, Position = aimPoint }
+								end
+								STATE.fireHookRewrites = (STATE.fireHookRewrites or 0) + 1
 								if manip then
-									local best2 = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius)
+									local best2 = nearestTarget(mp, OPTS.fovRadius)
 									if best2 and best2.target then
 										local extra = getAimPart(best2.target, OPTS.magicPart or "Head")
 										local d2 = extra.Position - origin
 										if d2.Magnitude > 0.01 then
-											table.insert(hits, { Direction = d2.Unit, Hit = extra, Position = extra.Position })
+											table.insert(hitsArray, { Direction = d2.Unit, Hit = extra, Position = extra.Position })
 										end
 									end
 								end
-								args[3] = hits
+								args[3] = hitsArray
 							end
 						end
 					end
-					return orig(self, method, table.unpack(args, 1, #args))
+					return orig(self, table.unpack(args, 1, #args))
 				end
-				return orig(self, method, ...)
+				return orig(self, ...)
 			end)
 		end)
 		STATE.fireHookOk = hookOk
@@ -8207,8 +9221,10 @@ local function bindTabSignals()
 			end
 		end
 		refreshTabHighlight()
+		if name == "Settings" and STATE.refreshConfigList then pcall(STATE.refreshConfigList) end
 	end
 	STATE.selectTab = switchTab
+	STATE.macTabs = macTabs
 	for _, tab in ipairs(switchers:GetChildren()) do
 		if tab:IsA("TextButton") then
 			local n = tab:FindFirstChild("TabSwitcherName")
@@ -8402,6 +9418,7 @@ STATE.styleLoop = RunService.Heartbeat:Connect(function()
 	if (STATE.lastStyle or 0) + 5.0 > now then return end
 	STATE.lastStyle = now
 	if STATE.applyAppearance then STATE.applyAppearance() end
+	if STATE.styleConfigUI then pcall(STATE.styleConfigUI) end
 end)
 
 MacLib:SetFolder("SoyHub")
@@ -8412,6 +9429,10 @@ STATE.closeModeMenu = closeModeMenu
 tabs.Menu:Select()
 activeTabName = "Menu"
 bindTabSignals()
+if STATE.buildNamedConfigUI then
+	local okCfg, errCfg = pcall(STATE.buildNamedConfigUI)
+	if not okCfg then warn("[SoyHub] config UI error:", tostring(errCfg)) end
+end
 ensureCustomControls()
 buildBackground(appearance.background)
 buildAmbient()
