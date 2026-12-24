@@ -1,0 +1,6865 @@
+-- SoyHub Universal Script (Maclib base) - sharp IDE/terminal executor style, fixed comfy layout
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local TextService = game:GetService("TextService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+
+local STATE = rawget(getfenv(), "STATE") or getgenv().__SoyHubState or {}
+getgenv().__SoyHubState = STATE
+STATE.lastStyleSig = nil
+STATE.forceStyle = true
+
+local function getMaclibScreenGui()
+	local root = gethui and gethui() or game:GetService("CoreGui")
+	if not root then return nil end
+	for _, gui in ipairs(root:GetChildren()) do
+		if gui:IsA("ScreenGui") and gui:FindFirstChild("Base") then
+			return gui
+		end
+	end
+	return nil
+end
+
+local function cleanupOld()
+	if STATE._cleaning then return end
+	STATE._cleaning = true
+	if STATE.restoreAllFeatures then pcall(STATE.restoreAllFeatures) end
+	local oldWindow = STATE.window
+	STATE.window = nil
+	if oldWindow and typeof(oldWindow) == "table" and oldWindow.Unload then
+		pcall(function() oldWindow:Unload() end)
+	end
+	if STATE.intro and STATE.intro.Parent then pcall(function() STATE.intro:Destroy() end) end
+	if STATE.styleConn then pcall(function() STATE.styleConn:Disconnect() end) end
+	if STATE.styleLoop then pcall(function() STATE.styleLoop:Disconnect() end) end
+	if STATE.bgLoop then pcall(function() STATE.bgLoop:Disconnect() end) end
+	if STATE.ambientLoop then pcall(function() STATE.ambientLoop:Disconnect() end) end
+	if STATE.logoLoop then pcall(function() STATE.logoLoop:Disconnect() end) end
+	if STATE.tabConns then for _, c in ipairs(STATE.tabConns) do pcall(function() c:Disconnect() end) end end
+	if STATE.dragConns then for _, c in ipairs(STATE.dragConns) do pcall(function() c:Disconnect() end) end end
+	if STATE.customControls then for _, c in ipairs(STATE.customControls) do pcall(function() c:Destroy() end) end end
+	local gui = getMaclibScreenGui() or getgenv().__SoyHubGui
+	if gui then
+		for _, name in ipairs({"SoyHubAmbient", "SoyHubGlow", "SoyHubModeMenu", "SoyHubModeLink"}) do
+			local obj = gui:FindFirstChild(name)
+			if obj then pcall(function() obj:Destroy() end) end
+		end
+	end
+	local root = gethui and gethui() or game:GetService("CoreGui")
+	if root then
+		for _, name in ipairs({"SoyHubWatermark", "SoyHubEditor"}) do
+			for _, obj in ipairs(root:GetChildren()) do
+				if obj.Name == name then pcall(function() obj:Destroy() end) end
+			end
+		end
+	end
+	STATE.window = nil
+	STATE.intro = nil
+	STATE.splashDone = nil
+	STATE.styleConn = nil
+	STATE.styleLoop = nil
+	STATE.styleBusy = false
+	STATE.lastStyleSig = nil
+	STATE.forceStyle = true
+	STATE.lastStyle = 0
+	STATE.bgLoop = nil
+	STATE.ambientLoop = nil
+	STATE.tabConns = nil
+	STATE.dragConns = nil
+	STATE.customControls = nil
+	for _, k in ipairs({ "styleEditor", "openEditor", "editor", "editorUndo", "editorRedo", "takeSnapshot", "modeGui" }) do
+		STATE[k] = nil
+	end
+STATE._cleaning = nil
+end
+
+if STATE.cleanup then pcall(STATE.cleanup) end
+STATE.cleanup = cleanupOld
+if STATE.onCleanup then
+	pcall(function()
+		STATE.onCleanup(function()
+			if STATE.cleanup then pcall(STATE.cleanup) end
+		end)
+	end)
+end
+
+local MacLib = loadstring(game:HttpGet("https://github.com/biggaboy212/Maclib/releases/latest/download/maclib.txt"))()
+
+local function detectExecutor()
+	local name
+	local function clean(v)
+		if type(v) ~= "string" then return nil end
+		v = v:gsub("^%s+", ""):gsub("%s+$", "")
+		if v == "" or v:lower() == "unknown" then return nil end
+		return v
+	end
+	pcall(function()
+		if type(identifyexecutor) == "function" then
+			local a, b = identifyexecutor()
+			name = clean(a) or clean(b)
+			if clean(a) and clean(b) and clean(a):lower() ~= clean(b):lower() then
+				name = clean(a) .. " " .. clean(b)
+			end
+		end
+	end)
+	if not name then
+		pcall(function()
+			if type(getexecutorname) == "function" then
+				name = clean(getexecutorname())
+			end
+		end)
+	end
+	return name or "executor"
+end
+
+local EXECUTOR_NAME = detectExecutor()
+
+-- Slim, tall default. Menu tab has size adjuster just in case.
+local DEFAULT_W, DEFAULT_H = 720, 620
+
+local Window = MacLib:Window({
+	Title = "SOYHUB UNIVERSAL",
+	Subtitle = string.lower(EXECUTOR_NAME) .. "  |  ready",
+	Size = UDim2.fromOffset(DEFAULT_W, DEFAULT_H),
+	DragStyle = 1,
+	DisabledWindowControls = {},
+	ShowUserInfo = true,
+	Keybind = Enum.KeyCode.RightControl,
+	AcrylicBlur = false, -- NEVER enable (camera spaz in this game)
+})
+STATE.window = Window
+
+-- (global settings moved to Menu tab)
+
+local tabGroup = Window:TabGroup()
+local tabs = {
+	CombatAim = tabGroup:Tab({ Name = "Combat/Aim", Image = "rbxassetid://7733765307" }), -- crosshair
+	Movement = tabGroup:Tab({ Name = "Movement", Image = "rbxassetid://7743870731" }),   -- move
+	Visual = tabGroup:Tab({ Name = "Visual", Image = "rbxassetid://7733774602" }),       -- eye
+	Troll = tabGroup:Tab({ Name = "Troll", Image = "rbxassetid://7734059095" }),         -- smile
+	HVH = tabGroup:Tab({ Name = "HVH", Image = "rbxassetid://7734056608" }),             -- shield
+	Misc = tabGroup:Tab({ Name = "Misc", Image = "rbxassetid://7733799795" }),           -- gamepad
+	Menu = tabGroup:Tab({ Name = "Menu", Image = "rbxassetid://7733919105" }),           -- calculator
+	Settings = tabGroup:Tab({ Name = "Settings", Image = "rbxassetid://7734053495" }),   -- cogwheel
+	Colors = tabGroup:Tab({ Name = "Colors", Image = "rbxassetid://7733984995" }),       -- paintbrush
+}
+STATE.tabs = tabs
+
+local function setupStarterTab(tab, title, desc)
+	local left = tab:Section({ Side = "Left" })
+	local right = tab:Section({ Side = "Right" })
+	left:Header({ Text = title })
+	left:Paragraph({ Header = "status", Body = desc })
+	left:Label({ Text = "> waiting for modules..." })
+	right:Header({ Text = "notes" })
+	right:SubLabel({ Text = "SOYHUB universal script" })
+	right:SubLabel({ Text = "layout: 2-column / IDE style" })
+	return left, right
+end
+
+
+local function getBase()
+	local gui = getMaclibScreenGui()
+	return gui and gui:FindFirstChild("Base") or nil
+end
+
+-- =========================
+-- Themes (GUI-only "glass" tint; no camera blur/DOF)
+-- =========================
+-- Full UI presets: SoyHub Default (approved look) + Neverlose / Gamesense recreations
+local UI_PRESETS = {
+	["SoyHub Default"] = {
+		corner = "sharp", cornerRadius = 0, uiFont = "Code", headerFont = "Code",
+		titleSize = 15, tabSize = 12, headerTextSize = 20,
+		strokeTint = nil, -- use accent blend (approved look)
+	},
+	["Neverlose"] = {
+		corner = "round", cornerRadius = 6, uiFont = "Gotham", headerFont = "Gotham",
+		titleSize = 15, tabSize = 12, headerTextSize = 19,
+		strokeTint = Color3.fromRGB(52, 58, 68),
+		glass = false, bgT = 0, panelT = 0, sectionT = 0, inputT = 0,
+		base = Color3.fromRGB(20, 22, 25), sidebar = Color3.fromRGB(26, 28, 32), content = Color3.fromRGB(20, 22, 25),
+		section = Color3.fromRGB(31, 34, 39), input = Color3.fromRGB(40, 44, 51),
+		accent = Color3.fromRGB(107, 182, 255), text = Color3.fromRGB(242, 245, 250), dim = Color3.fromRGB(154, 163, 176),
+		gradient = false, gradB = Color3.fromRGB(20, 22, 25), anim = "none",
+		background = "None", menuAnim = false, sparkles = false, guiGlow = false,
+		ambientSnow = false, ambientStars = false, ambientClouds = false,
+	},
+	["Gamesense"] = {
+		corner = "sharp", cornerRadius = 0, uiFont = "Code", headerFont = "Code",
+		titleSize = 14, tabSize = 11, headerTextSize = 18,
+		strokeTint = Color3.fromRGB(38, 50, 66),
+		glass = false, bgT = 0, panelT = 0, sectionT = 0, inputT = 0,
+		base = Color3.fromRGB(11, 13, 17), sidebar = Color3.fromRGB(16, 19, 25), content = Color3.fromRGB(11, 13, 17),
+		section = Color3.fromRGB(20, 25, 34), input = Color3.fromRGB(28, 36, 48),
+		accent = Color3.fromRGB(0, 200, 255), text = Color3.fromRGB(230, 238, 248), dim = Color3.fromRGB(120, 138, 160),
+		gradient = false, gradB = Color3.fromRGB(11, 13, 17), anim = "none",
+		background = "None", menuAnim = false, sparkles = false, guiGlow = false,
+		ambientSnow = false, ambientStars = false, ambientClouds = false,
+	},
+}
+local uiPresetOrder = { "SoyHub Default", "Neverlose", "Gamesense" }
+local guiFontOrder = { "Code", "Gotham", "GothamMedium", "GothamBold", "Arial", "Roboto", "SourceSans", "SciFi", "Arcade", "Antique", "Fantasy", "Legacy" }
+local visualFontOrder = { "UI", "System", "Plex", "Monospace" }
+local visualStyleOrder = { "Cool", "Cartoony", "Niche", "Pixelated", "Smooth", "Hacker" }
+local function getUIFont(name)
+	local ok, f = pcall(function() return Enum.Font[name or "Code"] end)
+	return ok and f or Enum.Font.Code
+end
+function getVisualFont(name)
+	local f = Drawing and Drawing.Fonts
+	if not f then return 2 end
+	return f[name or "Plex"] or f.Plex or 2
+end
+
+local themes = {
+	["Hacker Green"] = {
+		glass = true, bgT = 0.08, panelT = 0.12, sectionT = 0.16, inputT = 0.08,
+		base = Color3.fromRGB(6, 10, 8), sidebar = Color3.fromRGB(8, 14, 11), content = Color3.fromRGB(5, 9, 7),
+		section = Color3.fromRGB(12, 22, 16), input = Color3.fromRGB(16, 30, 22),
+		accent = Color3.fromRGB(92, 255, 138), text = Color3.fromRGB(220, 255, 228), dim = Color3.fromRGB(110, 170, 130),
+		gradient = true, gradB = Color3.fromRGB(10, 28, 18), anim = "matrix"
+	},
+	["ImGui Dark"] = {
+		glass = true, bgT = 0.10, panelT = 0.14, sectionT = 0.18, inputT = 0.10,
+		base = Color3.fromRGB(14, 16, 22), sidebar = Color3.fromRGB(18, 20, 28), content = Color3.fromRGB(12, 14, 20),
+		section = Color3.fromRGB(24, 28, 38), input = Color3.fromRGB(32, 38, 52),
+		accent = Color3.fromRGB(110, 170, 255), text = Color3.fromRGB(235, 240, 250), dim = Color3.fromRGB(145, 155, 175),
+		gradient = true, gradB = Color3.fromRGB(20, 28, 44), anim = "scan"
+	},
+	["VS Code"] = {
+		glass = true, bgT = 0.05, panelT = 0.07, sectionT = 0.10, inputT = 0.06,
+		base = Color3.fromRGB(18, 18, 20), sidebar = Color3.fromRGB(24, 24, 28), content = Color3.fromRGB(16, 16, 18),
+		section = Color3.fromRGB(30, 30, 36), input = Color3.fromRGB(40, 40, 48),
+		accent = Color3.fromRGB(86, 156, 214), text = Color3.fromRGB(236, 236, 236), dim = Color3.fromRGB(150, 150, 158),
+		gradient = false, gradB = Color3.fromRGB(18, 18, 20), anim = "grid"
+	},
+	["Nord"] = {
+		glass = true, bgT = 0.10, panelT = 0.14, sectionT = 0.18, inputT = 0.10,
+		base = Color3.fromRGB(30, 34, 44), sidebar = Color3.fromRGB(36, 40, 52), content = Color3.fromRGB(28, 32, 42),
+		section = Color3.fromRGB(46, 52, 68), input = Color3.fromRGB(59, 66, 82),
+		accent = Color3.fromRGB(136, 192, 208), text = Color3.fromRGB(236, 239, 244), dim = Color3.fromRGB(170, 178, 192),
+		gradient = true, gradB = Color3.fromRGB(44, 52, 72), anim = "aurora"
+	},
+	["Dracula"] = {
+		glass = false, bgT = 0, panelT = 0, sectionT = 0, inputT = 0,
+		base = Color3.fromRGB(28, 29, 38), sidebar = Color3.fromRGB(34, 35, 46), content = Color3.fromRGB(26, 27, 36),
+		section = Color3.fromRGB(44, 46, 60), input = Color3.fromRGB(54, 56, 72),
+		accent = Color3.fromRGB(189, 147, 249), text = Color3.fromRGB(248, 248, 242), dim = Color3.fromRGB(160, 164, 180),
+		gradient = true, gradB = Color3.fromRGB(46, 34, 62), anim = "pulse"
+	},
+	["Cyber Mint"] = {
+		glass = true, bgT = 0.10, panelT = 0.14, sectionT = 0.18, inputT = 0.10,
+		base = Color3.fromRGB(8, 18, 18), sidebar = Color3.fromRGB(10, 24, 24), content = Color3.fromRGB(7, 16, 16),
+		section = Color3.fromRGB(16, 36, 36), input = Color3.fromRGB(22, 46, 46),
+		accent = Color3.fromRGB(94, 234, 212), text = Color3.fromRGB(236, 253, 250), dim = Color3.fromRGB(140, 180, 175),
+		gradient = true, gradB = Color3.fromRGB(14, 44, 40), anim = "scan"
+	},
+	["Rose Noir"] = {
+		glass = true, bgT = 0.10, panelT = 0.14, sectionT = 0.18, inputT = 0.10,
+		base = Color3.fromRGB(22, 10, 16), sidebar = Color3.fromRGB(28, 13, 20), content = Color3.fromRGB(18, 9, 13),
+		section = Color3.fromRGB(42, 20, 30), input = Color3.fromRGB(54, 26, 38),
+		accent = Color3.fromRGB(251, 113, 133), text = Color3.fromRGB(255, 241, 245), dim = Color3.fromRGB(190, 155, 165),
+		gradient = true, gradB = Color3.fromRGB(50, 18, 32), anim = "pulse"
+	},
+	["Solar Amber"] = {
+		glass = false, bgT = 0, panelT = 0, sectionT = 0, inputT = 0,
+		base = Color3.fromRGB(20, 16, 10), sidebar = Color3.fromRGB(26, 20, 12), content = Color3.fromRGB(18, 14, 9),
+		section = Color3.fromRGB(40, 30, 16), input = Color3.fromRGB(52, 40, 20),
+		accent = Color3.fromRGB(251, 191, 36), text = Color3.fromRGB(255, 251, 235), dim = Color3.fromRGB(190, 175, 145),
+		gradient = true, gradB = Color3.fromRGB(50, 36, 14), anim = "grid"
+	},
+	["Ice Glass"] = {
+		glass = true, bgT = 0.14, panelT = 0.18, sectionT = 0.22, inputT = 0.14,
+		base = Color3.fromRGB(14, 20, 30), sidebar = Color3.fromRGB(18, 26, 38), content = Color3.fromRGB(12, 18, 28),
+		section = Color3.fromRGB(24, 36, 54), input = Color3.fromRGB(30, 46, 68),
+		accent = Color3.fromRGB(180, 225, 255), text = Color3.fromRGB(240, 248, 255), dim = Color3.fromRGB(150, 175, 200),
+		gradient = true, gradB = Color3.fromRGB(26, 44, 70), anim = "aurora"
+	},
+	["Mono White"] = {
+		glass = false, bgT = 0, panelT = 0, sectionT = 0, inputT = 0,
+		base = Color3.fromRGB(8, 8, 10), sidebar = Color3.fromRGB(14, 14, 16), content = Color3.fromRGB(8, 8, 10),
+		section = Color3.fromRGB(20, 20, 24), input = Color3.fromRGB(28, 28, 34),
+		accent = Color3.fromRGB(240, 240, 245), text = Color3.fromRGB(245, 245, 248), dim = Color3.fromRGB(150, 150, 158),
+		gradient = false, gradB = Color3.fromRGB(8, 8, 10), anim = "scan"
+	},
+	["Crimson Terminal"] = {
+		glass = true, bgT = 0.08, panelT = 0.12, sectionT = 0.16, inputT = 0.08,
+		base = Color3.fromRGB(14, 8, 10), sidebar = Color3.fromRGB(20, 10, 14), content = Color3.fromRGB(12, 7, 9),
+		section = Color3.fromRGB(30, 14, 18), input = Color3.fromRGB(40, 18, 24),
+		accent = Color3.fromRGB(255, 92, 120), text = Color3.fromRGB(255, 236, 240), dim = Color3.fromRGB(185, 140, 150),
+		gradient = true, gradB = Color3.fromRGB(44, 14, 20), anim = "scan"
+	},
+	["Ocean Blue"] = {
+		glass = true, bgT = 0.10, panelT = 0.14, sectionT = 0.18, inputT = 0.10,
+		base = Color3.fromRGB(6, 10, 16), sidebar = Color3.fromRGB(10, 16, 26), content = Color3.fromRGB(5, 9, 14),
+		section = Color3.fromRGB(14, 24, 38), input = Color3.fromRGB(18, 32, 50),
+		accent = Color3.fromRGB(90, 190, 255), text = Color3.fromRGB(232, 244, 255), dim = Color3.fromRGB(135, 165, 195),
+		gradient = true, gradB = Color3.fromRGB(12, 32, 58), anim = "aurora"
+	},
+	["Toxic Lime"] = {
+		glass = true, bgT = 0.08, panelT = 0.12, sectionT = 0.16, inputT = 0.08,
+		base = Color3.fromRGB(8, 10, 6), sidebar = Color3.fromRGB(12, 16, 8), content = Color3.fromRGB(7, 9, 5),
+		section = Color3.fromRGB(20, 28, 12), input = Color3.fromRGB(28, 38, 16),
+		accent = Color3.fromRGB(190, 255, 90), text = Color3.fromRGB(244, 255, 228), dim = Color3.fromRGB(160, 185, 120),
+		gradient = true, gradB = Color3.fromRGB(28, 42, 14), anim = "matrix"
+	},
+	["Violet Haze"] = {
+		glass = true, bgT = 0.10, panelT = 0.14, sectionT = 0.18, inputT = 0.10,
+		base = Color3.fromRGB(10, 8, 16), sidebar = Color3.fromRGB(16, 12, 24), content = Color3.fromRGB(8, 7, 14),
+		section = Color3.fromRGB(26, 20, 40), input = Color3.fromRGB(34, 26, 52),
+		accent = Color3.fromRGB(170, 140, 255), text = Color3.fromRGB(244, 240, 255), dim = Color3.fromRGB(165, 155, 195),
+		gradient = true, gradB = Color3.fromRGB(34, 24, 58), anim = "pulse"
+	},
+	["Sunset Orange"] = {
+		glass = true, bgT = 0.08, panelT = 0.12, sectionT = 0.16, inputT = 0.08,
+		base = Color3.fromRGB(16, 10, 8), sidebar = Color3.fromRGB(24, 14, 10), content = Color3.fromRGB(14, 9, 7),
+		section = Color3.fromRGB(36, 20, 14), input = Color3.fromRGB(48, 26, 18),
+		accent = Color3.fromRGB(255, 140, 90), text = Color3.fromRGB(255, 242, 236), dim = Color3.fromRGB(190, 150, 135),
+		gradient = true, gradB = Color3.fromRGB(56, 24, 16), anim = "pulse"
+	},
+	["Slate Pro"] = {
+		glass = false, bgT = 0, panelT = 0, sectionT = 0, inputT = 0,
+		base = Color3.fromRGB(14, 16, 18), sidebar = Color3.fromRGB(20, 24, 28), content = Color3.fromRGB(12, 14, 16),
+		section = Color3.fromRGB(30, 36, 42), input = Color3.fromRGB(38, 44, 52),
+		accent = Color3.fromRGB(170, 190, 210), text = Color3.fromRGB(236, 240, 244), dim = Color3.fromRGB(155, 165, 175),
+		gradient = true, gradB = Color3.fromRGB(34, 40, 48), anim = "grid"
+	},
+	["Neverlose"] = UI_PRESETS["Neverlose"],
+	["Gamesense"] = UI_PRESETS["Gamesense"],
+}
+
+local themeOrder = { "Hacker Green", "ImGui Dark", "VS Code", "Nord", "Dracula", "Cyber Mint", "Rose Noir", "Solar Amber", "Ice Glass", "Mono White", "Crimson Terminal", "Ocean Blue", "Toxic Lime", "Violet Haze", "Sunset Orange", "Slate Pro", "Neverlose", "Gamesense" }
+local bgNames = { "None", "Grid", "Scanlines", "Starfield", "Crosshair Glow", "Aurora Dots", "Vignette", "Matrix Rain" }
+
+local SOYHUB_DEFAULTS = {
+	background = "Grid", ambientSnow = false, ambientStars = false, ambientClouds = false,
+	ambientSnowAmount = 70, ambientStarAmount = 90, ambientCloudAmount = 8,
+	ambientSnowSpeed = 1, ambientStarSpeed = 1, ambientCloudSpeed = 1,
+	menuAnim = false, bgAnimSpeed = 1, sparkles = false, sparkleAmount = 2, guiGlow = true,
+	uiFont = "Code", headerFont = "Code",
+}
+local appearance = {
+	theme = "Hacker Green",
+	background = "Grid",
+	ambientSnow = false,
+	ambientStars = false,
+	ambientClouds = false,
+	ambientSnowAmount = 70,
+	ambientStarAmount = 90,
+	ambientCloudAmount = 8,
+	ambientSnowSpeed = 1.0,
+	ambientStarSpeed = 1.0,
+	ambientCloudSpeed = 1.0,
+	menuAnim = false,
+	bgAnimSpeed = 1.0,
+	sparkles = false,
+	sparkleAmount = 2,
+	guiGlow = true,
+	width = 660,
+	height = 620,
+	scale = 100,
+	uiPreset = "SoyHub Default",
+	uiFont = "Code",
+	headerFont = "Code",
+	espFont = "Plex",
+	visualStyle = "Cool",
+	corner = "sharp",
+	cornerRadius = 0,
+}
+
+appearance.accent = appearance.accent or Color3.fromRGB(92,255,138)
+appearance.base = appearance.base or Color3.fromRGB(6,10,8)
+appearance.sidebar = appearance.sidebar or Color3.fromRGB(8,14,11)
+appearance.section = appearance.section or Color3.fromRGB(12,22,16)
+appearance.content = appearance.content or appearance.base
+appearance.text = appearance.text or Color3.fromRGB(220,255,228)
+appearance.dim = appearance.dim or Color3.fromRGB(110,170,130)
+appearance.input = appearance.input or Color3.fromRGB(16,30,22)
+appearance.uiFont = appearance.uiFont or "Code"
+appearance.headerFont = appearance.headerFont or appearance.uiFont
+appearance.espFont = appearance.espFont or "Plex"
+appearance.visualStyle = appearance.visualStyle or "Cool"
+appearance.bgT = appearance.bgT or 0
+appearance.panelT = appearance.panelT or 0
+appearance.sectionT = appearance.sectionT or 0
+appearance.inputT = appearance.inputT or 0
+
+do
+	appearance.theme = appearance.theme or "Hacker Green"
+	appearance.background = appearance.background or "Grid"
+	appearance.accent = appearance.accent or Color3.fromRGB(92,255,138)
+	appearance.base = appearance.base or Color3.fromRGB(6,10,8)
+	appearance.sidebar = appearance.sidebar or Color3.fromRGB(8,14,11)
+	appearance.section = appearance.section or Color3.fromRGB(12,22,16)
+	appearance.content = appearance.content or appearance.base
+	appearance.text = appearance.text or Color3.fromRGB(220,255,228)
+	appearance.dim = appearance.dim or Color3.fromRGB(110,170,130)
+	appearance.input = appearance.input or Color3.fromRGB(16,30,22)
+	appearance.uiFont = appearance.uiFont or "Code"
+	appearance.headerFont = appearance.headerFont or appearance.uiFont
+	appearance.espFont = appearance.espFont or "Plex"
+	appearance.corner = appearance.corner or "sharp"
+	appearance.cornerRadius = appearance.cornerRadius or 0
+	appearance.bgT = appearance.bgT or 0
+	appearance.panelT = appearance.panelT or 0
+	appearance.sectionT = appearance.sectionT or 0
+	appearance.inputT = appearance.inputT or 0
+	appearance.visualStyle = appearance.visualStyle or "Cool"
+end
+for k, v in pairs(themes["Hacker Green"]) do appearance[k] = v end
+
+
+
+local activeTabName = "Menu"
+local OPTS = {}
+local themeDropdown, settingsLeft, settingsRight, pushUndo, undoLast, snapshotAppearance, applyUIPreset, shouldSilentFire, noBindSections -- shared forward decls
+noBindSections = {}
+
+STATE.featureOpts = OPTS
+local themeDropdown
+
+-- tab icons (images). Clean icons, no box/background behind them.
+local tabIcons = {
+	["Combat/Aim"] = "rbxassetid://7733765307", -- crosshair
+	Combat = "rbxassetid://7733765307",
+	Movement = "rbxassetid://7743870731",      -- move
+	Visual = "rbxassetid://7733774602",        -- eye
+	Troll = "rbxassetid://7734059095",         -- smile
+	HVH = "rbxassetid://7734056608",           -- shield
+	Misc = "rbxassetid://7733799795",          -- gamepad
+	Menu = "rbxassetid://7733919105",          -- calculator
+	Settings = "rbxassetid://7734053495",      -- settings/cogwheel
+}
+
+-- icon library used for feature rows (same Lucide pack)
+local ICON = {
+	aim = "rbxassetid://7733765307",
+	silent = "rbxassetid://7734056540",      -- shield-off
+	trigger = "rbxassetid://7733765307",     -- crosshair
+	shoot = "rbxassetid://7733798747",       -- flame
+	kill = "rbxassetid://7734058599",        -- skull
+	hbe = "rbxassetid://7743872758",         -- target
+	fov = "rbxassetid://8997386861",         -- scan
+	bone = "rbxassetid://7733956134",        -- heart
+	smooth = "rbxassetid://7734058803",      -- sliders
+	team = "rbxassetid://7743876054",        -- users
+	vis = "rbxassetid://7733774602",         -- eye
+	novis = "rbxassetid://7733774495",       -- eye-off
+	eyeOff = "rbxassetid://7733774495",
+	lock = "rbxassetid://7733992528",        -- lock
+	norecoil = "rbxassetid://7734056608",    -- shield
+	wall = "rbxassetid://7743868936",        -- layers
+	speed = "rbxassetid://7743867090",       -- fast-forward
+	wind = "rbxassetid://7743878264",        -- wind
+	ghost = "rbxassetid://7743868000",       -- ghost
+	jump = "rbxassetid://7733992789",        -- map-pin
+	fly = "rbxassetid://7743870731",         -- move
+	vehicle = "rbxassetid://7733708835",     -- car
+	stamina = "rbxassetid://7733965118",     -- key (energy)
+	jump = "rbxassetid://7733992469",        -- locate
+	tp = "rbxassetid://7733992789",          -- map-pin
+	random = "rbxassetid://7733992469",
+	esp = "rbxassetid://7733774602",
+	loot = "rbxassetid://7734021469",        -- package
+	chams = "rbxassetid://7734021595",       -- palette
+	light = "rbxassetid://7733798851",       -- flashlight
+	interact = "rbxassetid://7733965118",    -- key
+	auto = "rbxassetid://7743872929",        -- terminal
+	money = "rbxassetid://7733674319",       -- bar-chart
+	afk = "rbxassetid://7733734848",         -- clock
+	server = "rbxassetid://7734053495",      -- settings
+	admin = "rbxassetid://7733765398",       -- crown
+	troll = "rbxassetid://7734059095",       -- smile
+	anti = "rbxassetid://7734056326",        -- shield-alert
+	magic = "rbxassetid://7734021595",       -- palette
+	config = "rbxassetid://7734052335",      -- save
+	font = "rbxassetid://7743874740",        -- type
+	gui = "rbxassetid://7734058803",         -- sliders
+	warn = "rbxassetid://7734056326",
+}
+local function isText(obj)
+	return obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox")
+end
+local function isInside(obj, name)
+	local cur = obj
+	while cur do
+		if cur.Name == name then return true end
+		cur = cur.Parent
+	end
+	return false
+end
+local function setIfChanged(obj, prop, value)
+	if value == nil then return end
+	local ok, cur = pcall(function() return obj[prop] end)
+	if not ok then return end
+	if cur ~= value then pcall(function() obj[prop] = value end) end
+end
+local function accentMix(amount)
+	local a = appearance.accent or Color3.fromRGB(92, 255, 138)
+	local b = appearance.section or Color3.fromRGB(12, 22, 16)
+	return (a or Color3.fromRGB(92,255,138)):Lerp(b or Color3.fromRGB(12,22,16), amount or 0)
+end
+local function sharp(obj)
+	if not obj:IsA("GuiObject") then return end
+	-- keep custom rounded tab icon badge
+	if obj.Name == "SoyHubTabIconWrap" or obj.Name == "SoyHubTabIcon" then return end
+	-- Neverlose preset uses clean subtle rounded panels
+	if appearance.corner == "round" then
+		if obj == getBase() or obj.Name == "SoyHubBgLayer" or obj:FindFirstAncestor("SoyHubBgLayer") then
+			local c = obj:FindFirstChildOfClass("UICorner")
+			if c then c:Destroy() end
+			return
+		end
+		local c = obj:FindFirstChildOfClass("UICorner")
+		if not c then
+			c = Instance.new("UICorner")
+			c.Parent = obj
+		end
+		c.CornerRadius = UDim.new(0, appearance.cornerRadius or 6)
+		return
+	end
+	local c = obj:FindFirstChildOfClass("UICorner")
+	if c then c:Destroy() end
+end
+
+local function setupTabIcon(tab, labelText)
+	local nameObj = tab:FindFirstChild("TabSwitcherName")
+	local oldImg = tab:FindFirstChild("TabImage")
+	if oldImg then oldImg:Destroy() end
+
+	local wrap = tab:FindFirstChild("SoyHubTabIconWrap")
+	if wrap and not wrap:IsA("Frame") then wrap:Destroy(); wrap = nil end
+	if not wrap then
+		wrap = Instance.new("Frame")
+		wrap.Name = "SoyHubTabIconWrap"
+		wrap.BorderSizePixel = 0
+		wrap.ZIndex = 6
+		wrap.LayoutOrder = 1
+		wrap.Size = UDim2.fromOffset(22, 22)
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0.32, 0)
+		corner.Parent = wrap
+		wrap.Parent = tab
+	end
+
+	local icon = wrap:FindFirstChild("SoyHubTabIcon")
+	if icon and not icon:IsA("ImageLabel") then icon:Destroy(); icon = nil end
+	if not icon then
+		icon = Instance.new("ImageLabel")
+		icon.Name = "SoyHubTabIcon"
+		icon.BackgroundTransparency = 1
+		icon.BorderSizePixel = 0
+		icon.ZIndex = 7
+		icon.Parent = wrap
+	end
+	icon.AnchorPoint = Vector2.new(0.5, 0.5)
+	icon.Position = UDim2.fromScale(0.5, 0.5)
+	icon.Size = UDim2.fromOffset(14, 14)
+	icon.ScaleType = Enum.ScaleType.Fit
+	icon.Image = tabIcons[labelText] or tabIcons[string.lower(tostring(labelText or ""))] or "rbxassetid://10709769810"
+	icon.ImageTransparency = 0
+
+	local layout = tab:FindFirstChildOfClass("UIListLayout")
+	if layout then
+		pcall(function()
+			layout.FillDirection = Enum.FillDirection.Horizontal
+			layout.Padding = UDim.new(0, 10) -- clear space between icon and text
+			layout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+			layout.VerticalAlignment = Enum.VerticalAlignment.Center
+			layout.SortOrder = Enum.SortOrder.LayoutOrder
+		end)
+	end
+	local pad = tab:FindFirstChildOfClass("UIPadding")
+	if pad then
+		pad.PaddingLeft = UDim.new(0, 10)
+		pad.PaddingRight = UDim.new(0, 8)
+		pad.PaddingTop = UDim.new(0, 0)
+		pad.PaddingBottom = UDim.new(0, 0)
+	end
+	if nameObj and nameObj:IsA("TextLabel") then
+		nameObj.TextWrapped = false
+		pcall(function() nameObj.TextTruncate = Enum.TextTruncate.None end)
+		nameObj.TextXAlignment = Enum.TextXAlignment.Left
+		nameObj.TextYAlignment = Enum.TextYAlignment.Center
+		nameObj.AutomaticSize = Enum.AutomaticSize.None
+		nameObj.Size = UDim2.new(1, -50, 1, 0)
+		nameObj.BackgroundTransparency = 1
+		nameObj.LayoutOrder = 2
+		nameObj.ZIndex = 6
+	end
+	return wrap, icon
+end
+
+local function fitTextSize(obj, maxSize, minSize, availW)
+	if not obj then return end
+	local txt = tostring(obj.Text or "")
+	if txt == "" then return end
+	local w = availW or (obj.AbsoluteSize.X > 20 and obj.AbsoluteSize.X or (obj.Size.X.Offset > 20 and obj.Size.X.Offset or 240))
+	local size = maxSize
+	while size > minSize do
+		local ok, sz = pcall(function()
+			return TextService:GetTextSize(txt, size, obj.Font, Vector2.new(2000, 80))
+		end)
+		if ok and sz and sz.X <= w - 4 then break end
+		size -= 1
+	end
+	setIfChanged(obj, "TextSize", size)
+end
+
+local function lightGreen() local a=appearance.accent or Color3.fromRGB(92,255,138) local b=appearance.text or Color3.fromRGB(220,255,228) return a:Lerp(b, 0.42) end
+
+local currentTabLineWidth = 0
+local function updateCurrentTabLine(obj, line)
+	if not obj or not line then return end
+	local ok, sz = pcall(function()
+		return TextService:GetTextSize(tostring(obj.Text or ""), obj.TextSize, obj.Font, Vector2.new(1000, 60))
+	end)
+	local measured = ok and sz and sz.X or (#(tostring(obj.Text or "")) * 9)
+	local textW = math.clamp(measured + 20, 48, 260)
+	currentTabLineWidth = textW
+	setIfChanged(line, "AnchorPoint", Vector2.new(0.5, 0))
+	setIfChanged(line, "Position", UDim2.new(0.5, -28, 0.5, 16))
+	setIfChanged(line, "Size", UDim2.new(0, textW, 0, 2))
+	setIfChanged(line, "BackgroundColor3", appearance.accent)
+	setIfChanged(line, "BackgroundTransparency", 0.05)
+	setIfChanged(line, "Visible", obj.Visible)
+end
+
+local function refreshTabHighlight()
+	local base = getBase()
+	if not base then return end
+	local preset = UI_PRESETS[appearance.uiPreset]
+	local headerTint = lightGreen()
+	local ct = base:FindFirstChild("Content")
+		and base.Content:FindFirstChild("Topbar")
+		and base.Content.Topbar:FindFirstChild("Elements")
+		and base.Content.Topbar.Elements:FindFirstChild("CurrentTab")
+	if ct then
+		setIfChanged(ct, "Text", tostring(activeTabName or "Menu"))
+		setIfChanged(ct, "TextColor3", appearance.text:Lerp(appearance.accent, 0.08))
+		local parent = ct.Parent
+		local line = parent and parent:FindFirstChild("SoyHubCurrentTabLine")
+		updateCurrentTabLine(ct, line)
+	end
+	local sw = base:FindFirstChild("Sidebar")
+		and base.Sidebar:FindFirstChild("SidebarGroup")
+		and base.Sidebar.SidebarGroup:FindFirstChild("TabSwitchers")
+		and base.Sidebar.SidebarGroup.TabSwitchers:FindFirstChild("TabSwitchersScrollingFrame")
+		and base.Sidebar.SidebarGroup.TabSwitchers.TabSwitchersScrollingFrame:FindFirstChild("Section")
+		and base.Sidebar.SidebarGroup.TabSwitchers.TabSwitchersScrollingFrame.Section:FindFirstChild("SectionTabSwitchers")
+	if not sw then return end
+	for _, tab in ipairs(sw:GetChildren()) do
+		if tab:IsA("TextButton") then
+			local n = tab:FindFirstChild("TabSwitcherName")
+			local active = n and string.lower(n.Text) == string.lower(activeTabName)
+			local stroke = tab:FindFirstChild("TabSwitcherUIStroke")
+			if stroke then
+				local col, th
+				if preset and preset.strokeTint then
+					col = active and appearance.accent or preset.strokeTint
+					th = active and 1.5 or 1
+				else
+					col = active and appearance.accent or appearance.accent:Lerp(appearance.section, 0.38)
+					th = active and 1.5 or 1
+				end
+				setIfChanged(stroke, "Color", col)
+				setIfChanged(stroke, "Thickness", th)
+				setIfChanged(stroke, "Transparency", 0)
+			end
+			if n then setIfChanged(n, "TextColor3", active and (headerTint or appearance.text or Color3.fromRGB(220,255,228)) or (appearance.dim or Color3.fromRGB(110,160,125))) end
+			local wrap = tab:FindFirstChild("SoyHubTabIconWrap")
+			if wrap then
+				setIfChanged(wrap, "BackgroundColor3", active and (appearance.accent or Color3.fromRGB(92,255,138)):Lerp(appearance.input or Color3.fromRGB(16,30,22), 0.78) or (appearance.input or Color3.fromRGB(16,30,22)))
+			end
+			local icon = wrap and wrap:FindFirstChild("SoyHubTabIcon")
+			if icon then setIfChanged(icon, "ImageColor3", active and (appearance.text or Color3.fromRGB(220,255,228)):Lerp(appearance.accent or Color3.fromRGB(92,255,138), 0.10) or (appearance.dim or Color3.fromRGB(110,160,125))) end
+		end
+	end
+end
+
+local function styleObject(obj, base)
+	appearance.accent = appearance.accent or Color3.fromRGB(92,255,138)
+	appearance.sidebar = appearance.sidebar or Color3.fromRGB(8,14,11)
+	appearance.section = appearance.section or Color3.fromRGB(12,22,16)
+	appearance.text = appearance.text or Color3.fromRGB(220,255,228)
+	appearance.dim = appearance.dim or Color3.fromRGB(110,160,125)
+	appearance.input = appearance.input or Color3.fromRGB(16,30,22)
+	if not obj then return end
+	if obj.Name == "SoyHubModeMenu" or obj.Name == "SoyHubModeLink" or obj:FindFirstAncestor("SoyHubModeMenu") then return end
+	if obj.Name == "SoyHubBrandS" or obj.Name == "SoyHubBrandSStroke" or obj.Name == "SoyHubMiniS" or obj.Name == "SoyHubMiniSStroke" then
+		if obj.Name == "SoyHubBrandSBlock" then
+			setIfChanged(obj, "BackgroundColor3", appearance.accent)
+		end
+		return
+	end
+	if obj.Name == "SoyHubDivider" then
+		setIfChanged(obj, "BackgroundColor3", appearance.dim)
+		setIfChanged(obj, "BackgroundTransparency", 0.55)
+		sharp(obj)
+		return
+	end
+	if obj:IsA("ImageButton") and obj.Name == "Toggle" and obj.Parent and obj.Parent.Name == "Toggle" then
+		for _, c in ipairs(obj:GetChildren()) do
+			if c:IsA("UICorner") then pcall(function() c:Destroy() end) end
+		end
+		setIfChanged(obj, "Image", "")
+		setIfChanged(obj, "Size", UDim2.fromOffset(28, 18))
+		local head = obj:FindFirstChild("TogglerHead")
+		local on = head and head.Position.X.Scale > 0.75
+		setIfChanged(obj, "BackgroundColor3", on and appearance.accent:Lerp(appearance.input, 0.72) or appearance.input)
+		setIfChanged(obj, "BackgroundTransparency", 0)
+		local st = obj:FindFirstChildOfClass("UIStroke")
+		if not st then
+			st = Instance.new("UIStroke")
+			st.Name = "SoyHubSwitchStroke"
+			st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			st.Thickness = 1
+			st.Parent = obj
+		end
+		setIfChanged(st, "Color", on and appearance.accent or appearance.dim)
+		setIfChanged(st, "Transparency", on and 0.1 or 0.45)
+		return
+	end
+	if obj:IsA("ImageLabel") and obj.Name == "TogglerHead" then
+		for _, c in ipairs(obj:GetChildren()) do
+			if c:IsA("UICorner") then pcall(function() c:Destroy() end) end
+		end
+		setIfChanged(obj, "Image", "")
+		setIfChanged(obj, "Size", UDim2.fromOffset(10, 10))
+		local on = obj.Position.X.Scale > 0.75
+		setIfChanged(obj, "BackgroundColor3", on and appearance.accent or appearance.dim:Lerp(appearance.input, 0.35))
+		setIfChanged(obj, "BackgroundTransparency", 0)
+		return
+	end
+
+	if obj:IsA("UIGradient") and obj.Name == "SoyHubGradient" then
+		local c0 = appearance.base
+		local c1 = appearance.gradient and appearance.gradB or appearance.base
+		if obj.Color.Keypoints[1].Value ~= c0 or obj.Color.Keypoints[#obj.Color.Keypoints].Value ~= c1 then
+			obj.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, c0), ColorSequenceKeypoint.new(1, c1) })
+		end
+		setIfChanged(obj, "Transparency", NumberSequence.new(0, 0))
+		setIfChanged(obj, "Rotation", 25)
+		return
+	end
+
+	if obj:IsA("UIStroke") then
+		local preset = UI_PRESETS[appearance.uiPreset]
+		local strokeColor = (preset and preset.strokeTint) or accentMix(0.75)
+		local thickness = 1
+		if obj.Name == "BaseUIStroke" and obj.Parent == base then
+			strokeColor = (preset and preset.strokeTint) or accentMix(0.25)
+		elseif obj.Name == "TabSwitcherUIStroke" and obj.Parent then
+			local n = obj.Parent:FindFirstChild("TabSwitcherName")
+			local active = n and string.lower(n.Text) == string.lower(activeTabName)
+			if preset and preset.strokeTint then
+				strokeColor = active and appearance.accent or preset.strokeTint
+				thickness = active and 1.5 or 1
+			else
+				strokeColor = active and appearance.accent or appearance.accent:Lerp(appearance.section, 0.38)
+				thickness = active and 1.5 or 1
+			end
+		elseif obj.Name == "SectionUIStroke" then
+			strokeColor = (preset and preset.strokeTint) or accentMix(0.84)
+		end
+		setIfChanged(obj, "Color", strokeColor)
+		setIfChanged(obj, "Transparency", 0)
+		setIfChanged(obj, "Thickness", thickness)
+		if obj.Name == "TabSwitcherUIStroke" then
+			pcall(function() obj.ApplyStrokeMode = Enum.ApplyStrokeMode.Border end)
+		end
+		return
+	end
+
+	if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
+		if obj.Name == "SliderBar" or obj.Name == "SliderHead" or obj.Name == "TogglerHead" then
+			setIfChanged(obj, "ImageColor3", accentMix(0.15))
+		end
+		-- hide Maclib's default cogwheel tab icons; we use custom symbols
+		if obj.Name == "TabImage" then
+			setIfChanged(obj, "ImageTransparency", 1)
+		end
+	end
+
+	if not obj:IsA("GuiObject") then return end
+	if obj.Name == "SoyHubFeatureIcon" or obj.Name == "SoyHubBindBadge" then return end
+	sharp(obj)
+
+	if isText(obj) then
+		if obj.Name == "Checkmark" or obj.Name == "OptionName" then
+			-- Maclib manages dropdown checkmark/option transparency; do not force it visible
+		else
+			setIfChanged(obj, "TextTransparency", 0)
+		end
+		if obj.Name == "HeaderText" or obj.Name == "ParagraphHeader" then
+			setIfChanged(obj, "TextColor3", lightGreen())
+		elseif obj.Name == "ToggleName" or obj.Name == "DropdownName" or obj.Name == "SliderName"
+			or obj.Name == "ButtonInteract" or obj.Name == "OptionName" or obj.Name == "KeybindName" then
+			setIfChanged(obj, "TextColor3", (appearance.text or Color3.fromRGB(220,255,228)):Lerp(appearance.accent or Color3.fromRGB(92,255,138), 0.22))
+		end
+		pcall(function()
+			if obj.Name == "CurrentTab" or obj.Name == "Title" or obj.Name == "HeaderText" then
+				setIfChanged(obj, "Font", getUIFont(appearance.headerFont))
+			else
+				setIfChanged(obj, "Font", getUIFont(appearance.uiFont))
+			end
+		end)
+		-- prevent ugly ellipsis/cutoff: allow wrap and no truncation
+		if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+			pcall(function() obj.TextTruncate = Enum.TextTruncate.None end)
+			if obj.Name == "TabSwitcherName" then
+				obj.TextWrapped = false
+				obj.AutomaticSize = Enum.AutomaticSize.None
+			elseif obj.Name == "ToggleName" or obj.Name == "ButtonInteract" then
+				setIfChanged(obj, "TextWrapped", false)
+				setIfChanged(obj, "TextSize", 11)
+				pcall(function() setIfChanged(obj, "TextTruncate", Enum.TextTruncate.AtEnd) end)
+			elseif obj.Name == "LabelText" or obj.Name == "SubLabel" or obj.Name == "ParagraphBody" then
+				obj.TextWrapped = true
+			end
+		end
+
+		local headerTint = appearance.text:Lerp(appearance.accent, 0.35)
+		if obj.Name == "HeaderText" or obj.Name == "Title" or obj.Name == "ParagraphHeader" then
+			setIfChanged(obj, "TextColor3", headerTint or (appearance.text or Color3.fromRGB(220,255,228)))
+		elseif obj.Name == "CurrentTab" then
+			-- current tab label: centered, larger, readable, clearly indicates active tab
+			obj.Text = tostring(obj.Text or activeTabName or "Menu")
+			setIfChanged(obj, "TextColor3", (appearance.text or Color3.fromRGB(220,255,228)):Lerp(appearance.accent or Color3.fromRGB(92,255,138), 0.08))
+			obj.TextXAlignment = Enum.TextXAlignment.Center
+			obj.TextYAlignment = Enum.TextYAlignment.Center
+			obj.TextWrapped = false
+			pcall(function() obj.TextTruncate = Enum.TextTruncate.None end)
+			pcall(function() setIfChanged(obj, "Font", getUIFont(appearance.headerFont)) end)
+			setIfChanged(obj, "TextSize", (UI_PRESETS[appearance.uiPreset] and UI_PRESETS[appearance.uiPreset].headerTextSize) or 20)
+			obj.TextStrokeTransparency = 0.18
+			obj.TextStrokeColor3 = Color3.new(0, 0, 0)
+			obj.AnchorPoint = Vector2.new(0.5, 0.5)
+			obj.Position = UDim2.new(0.5, -28, 0.5, -2) -- centered, slight left bias to clear min/X buttons
+			obj.Size = UDim2.new(1, -140, 0, 28)
+			obj.BackgroundTransparency = 1
+			obj.ZIndex = 20
+			obj.ClipsDescendants = false
+
+			-- underline indicator (not touching text) to show active tab clearly
+			local parent = obj.Parent
+			if parent and parent:IsA("GuiObject") then
+				local line = parent:FindFirstChild("SoyHubCurrentTabLine")
+				if not line then
+					line = Instance.new("Frame")
+					line.Name = "SoyHubCurrentTabLine"
+					line.BorderSizePixel = 0
+					line.AnchorPoint = Vector2.new(0.5, 0)
+					line.ZIndex = 20
+					line.Parent = parent
+					local corner = Instance.new("UICorner")
+					corner.CornerRadius = UDim.new(1, 0)
+					corner.Parent = line
+				end
+				updateCurrentTabLine(obj, line)
+			end
+		elseif obj.Name == "TabSwitcherName" then
+			local active = obj.Parent and obj.Parent:FindFirstChild("TabSwitcherName") == obj and string.lower(obj.Text) == string.lower(activeTabName)
+			setIfChanged(obj, "TextColor3", active and headerTint or appearance.dim)
+		elseif obj.Name == "Subtitle" or obj.Name == "SubLabel" or obj.Name == "LabelText"
+			or obj.Name == "ParagraphBody" or obj.Name == "Username" or obj.Name == "OptionName" then
+			setIfChanged(obj, "TextColor3", appearance.dim)
+		else
+			setIfChanged(obj, "TextColor3", appearance.text)
+		end
+		local baseSize = obj:GetAttribute("SoyHubBaseText")
+		if baseSize == nil then
+			baseSize = obj.TextSize
+			obj:SetAttribute("SoyHubBaseText", baseSize)
+		end
+		local cap = 13
+		if obj.Name == "Title" then cap = (UI_PRESETS[appearance.uiPreset] and UI_PRESETS[appearance.uiPreset].titleSize) or 15
+		elseif obj.Name == "HeaderText" or obj.Name == "ParagraphHeader" then cap = 12
+		elseif obj.Name == "Subtitle" or obj.Name == "ParagraphBody" or obj.Name == "SubLabel" or obj.Name == "LabelText" then cap = 11
+		elseif obj.Name == "TabSwitcherName" then cap = (UI_PRESETS[appearance.uiPreset] and UI_PRESETS[appearance.uiPreset].tabSize) or 12 obj.TextWrapped = false pcall(function() obj.TextTruncate = Enum.TextTruncate.None end) end
+		setIfChanged(obj, "TextSize", math.clamp(baseSize, 10, cap))
+	end
+
+	local t = obj.BackgroundTransparency
+	local structural = false
+	local target, targetT
+
+	if obj == base then
+		structural, target, targetT = true, appearance.base, (appearance.glass and appearance.bgT or 0)
+	elseif obj.Name == "Sidebar" and obj.Parent == base then
+		structural, target, targetT = true, appearance.sidebar, (appearance.glass and appearance.panelT or 0)
+	elseif obj.Name == "GlobalSettings" and obj.Parent == base then
+		structural, target, targetT = true, appearance.sidebar, (appearance.glass and appearance.panelT or 0)
+	elseif obj.Name == "Content" and obj.Parent == base then
+		structural, target, targetT = true, appearance.content, (appearance.glass and appearance.panelT or 0)
+	elseif (obj.Name == "Topbar" or obj.Name == "Information" or obj.Name == "TitleFrame" or obj.Name == "WindowControls") and isInside(obj, "Base") then
+		structural, target, targetT = true, appearance.sidebar, (appearance.glass and appearance.panelT or 0)
+		if obj.Name == "Topbar" or obj.Name == "Information" then
+			targetT = (appearance.glass and appearance.panelT or 0)
+		end
+	elseif obj.Name == "Section" and isInside(obj, "ElementsScrolling") then
+		structural, target, targetT = true, appearance.section, (appearance.glass and appearance.sectionT or 0)
+	elseif obj.Name == "Divider" then
+		structural, target, targetT = true, accentMix(0.85), 0
+	elseif obj.Name == "TabSwitcher" and isInside(obj, "TabSwitchers") then
+		local nameObj = obj:FindFirstChild("TabSwitcherName")
+		local active = nameObj and string.lower(nameObj.Text) == string.lower(activeTabName)
+		structural, target, targetT = true, (active and accentMix(0.82) or appearance.sidebar), (appearance.glass and (active and 0.10 or 0.30) or 0)
+		-- keep tabs clean/readable
+		if obj:IsA("GuiObject") then
+			obj.Size = UDim2.new(1, 0, 0, 32)
+			obj.AutomaticSize = Enum.AutomaticSize.None
+			obj.ClipsDescendants = false
+		end
+
+		local wrap, icon = setupTabIcon(obj, nameObj and nameObj.Text or "")
+		if wrap then
+			pcall(function() wrap.BackgroundColor3 = active and (appearance.accent or Color3.fromRGB(92,255,138)):Lerp(appearance.input or Color3.fromRGB(16,30,22), 0.78) or (appearance.input or Color3.fromRGB(16,30,22)) end)
+			wrap.BackgroundTransparency = active and 0.10 or (appearance.glass and 0.30 or 0.12)
+		end
+		if icon then
+			icon.ImageColor3 = active and appearance.text:Lerp(appearance.accent, 0.10) or appearance.dim
+		end
+		if nameObj and nameObj:IsA("TextLabel") then
+			setIfChanged(nameObj, "TextColor3", active and appearance.text:Lerp(appearance.accent, 0.35) or appearance.dim)
+		end
+
+		local stroke = obj:FindFirstChild("TabSwitcherUIStroke")
+		if stroke and stroke:IsA("UIStroke") then
+			pcall(function() stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border end)
+		end
+	elseif obj.Name == "SoyHubTabIconWrap" or obj.Name == "SoyHubTabIcon" then
+		-- styled by TabSwitcher block
+		return
+	elseif obj.Name == "SoyHubMinBtn" or obj.Name == "SoyHubCloseBtn" then
+		structural, target, targetT = true, appearance.input, 0
+	elseif t > 0 and t < 1 and not isInside(obj, "SoyHubBgLayer") and not isInside(obj, "SoyHubAmbient") and not isInside(obj, "SoyHubGlow") and obj.Name ~= "SoyHubIntro" then
+		if obj.Name == "Line" then
+			target, targetT = lightGreen(), 0.45
+		elseif obj.Name == "SoyHubDivider" then
+			target, targetT = lightGreen(), 0.62
+		elseif obj.Name == "SoyHubHeaderDivider" then
+			target, targetT = lightGreen(), 0.35
+		elseif obj.Name == "ColorPicker" or obj.Name == "Prompt" or obj.Name == "NotificationsFrame" then
+			target, targetT = appearance.sidebar, (appearance.glass and 0.10 or 0)
+		elseif isText(obj) then
+			target, targetT = appearance.input, (appearance.glass and appearance.inputT or 0)
+		elseif obj:IsA("ScrollingFrame") then
+			target, targetT = appearance.content, 1
+		else
+			target, targetT = appearance.section, (appearance.glass and appearance.sectionT or 0)
+		end
+	end
+
+	if structural or target then
+		setIfChanged(obj, "BackgroundTransparency", targetT or 0)
+		setIfChanged(obj, "BackgroundColor3", target or appearance.section)
+	end
+
+	if obj == base then
+		local existing = base:FindFirstChild("SoyHubGradient")
+		if appearance.gradient then
+			if not existing or not existing:IsA("UIGradient") then
+				if existing then existing:Destroy() end
+				existing = Instance.new("UIGradient")
+				existing.Name = "SoyHubGradient"
+				existing.Parent = base
+			end
+			styleObject(existing, base)
+		elseif existing then
+			existing:Destroy()
+		end
+	end
+end
+
+local refreshCustomControls
+
+local function applyMenuSize()
+	appearance.width = math.clamp(math.floor(appearance.width + 0.5), 560, 1200)
+	appearance.height = math.clamp(math.floor(appearance.height + 0.5), 420, 950)
+	if STATE.lastMenuScale ~= appearance.scale then
+		STATE.lastMenuScale = appearance.scale
+		pcall(function() Window:SetScale(appearance.scale / 100) end)
+	end
+	if STATE.lastMenuW ~= appearance.width or STATE.lastMenuH ~= appearance.height then
+		STATE.lastMenuW, STATE.lastMenuH = appearance.width, appearance.height
+		pcall(function() Window:SetSize(UDim2.fromOffset(appearance.width, appearance.height)) end)
+	end
+end
+
+local function ensureGlow()
+	local gui = getMaclibScreenGui()
+	local base = getBase()
+	if not gui or not base then return nil end
+	-- put glow INSIDE Base so it follows menu movement exactly (no lag/offset behind)
+	local glow = base:FindFirstChild("SoyHubGlow")
+	if not glow then
+		glow = Instance.new("Frame")
+		glow.Name = "SoyHubGlow"
+		glow.BackgroundTransparency = 1
+		glow.BorderSizePixel = 0
+		glow.ZIndex = 0
+		glow.Parent = base
+
+		-- soft border glow (layered, blurred feel) around the edge
+		local layers = {
+			{expand = 10, transparency = 0.90},
+			{expand = 7,  transparency = 0.86},
+			{expand = 4,  transparency = 0.82},
+			{expand = 2,  transparency = 0.76},
+		}
+		for i, l in ipairs(layers) do
+			local f = Instance.new("Frame")
+			f.Name = "GlowLayer" .. i
+			pcall(function() f.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+			f.BackgroundTransparency = l.transparency
+			f.BorderSizePixel = 0
+			f.ZIndex = 0
+			f.Parent = glow
+			local stroke = Instance.new("UIStroke")
+			stroke.Thickness = 2
+			stroke.Transparency = l.transparency
+			stroke.Color = appearance.accent or Color3.fromRGB(92,255,138)
+			stroke.Parent = f
+			f:SetAttribute("Expand", l.expand)
+		end
+	end
+	return glow
+end
+
+local function enforceDropdownChecks(base)
+	for _, dd in ipairs(base:GetDescendants()) do
+		if dd:IsA("Frame") and dd.Name == "Dropdown" then
+			local nameLbl = dd:FindFirstChild("DropdownName")
+			if nameLbl and nameLbl:IsA("TextLabel") then
+				local txt = tostring(nameLbl.Text or "")
+				local selectedStr = string.match(txt, "\226\128\162%s*(.+)$")
+				local selected = {}
+				if selectedStr then
+					for part in string.gmatch(selectedStr, "[^,]+") do
+						selected[string.match(part, "^%s*(.-)%s*$")] = true
+					end
+				end
+				local list = dd:FindFirstChild("DropdownFrame")
+				if list then
+					for _, opt in ipairs(list:GetDescendants()) do
+						if opt.Name == "Option" then
+							local optName = opt:FindFirstChild("OptionName")
+							local check = opt:FindFirstChild("Checkmark")
+							local isSel = optName and selected[string.match(tostring(optName.Text or ""), "^%s*(.-)%s*$")] == true
+							if check and check:IsA("TextLabel") then
+								local wantT = isSel and 0 or 1
+								if check.TextTransparency ~= wantT then check.TextTransparency = wantT end
+								local wantW = isSel and 12 or -13
+								if check.Size.X.Offset ~= wantW then check.Size = UDim2.new(0, wantW, 0, 0) end
+							end
+							if optName and optName:IsA("TextLabel") then
+								local wantT = isSel and 0.2 or 0.5
+								if optName.TextTransparency ~= wantT then optName.TextTransparency = wantT end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+local optionKinds = { Toggle = true, Dropdown = true, Slider = true, Button = true, Colorpicker = true, Keybind = true }
+local function normalizeElementLayout(base)
+	-- single pass: padding, centered text, row alignment, sharp dividers
+	for _, d in ipairs(base:GetDescendants()) do
+		if d:IsA("UIPadding") and (d.Name == "SectionUIPadding" or d.Name == "DropdownUIPadding") then
+			setIfChanged(d, "PaddingLeft", UDim.new(0, 8))
+			setIfChanged(d, "PaddingRight", UDim.new(0, 8))
+		elseif d:IsA("Frame") and d.Name == "Section" then
+			for _, row in ipairs(d:GetChildren()) do
+				if row:IsA("Frame") and optionKinds[row.Name] then
+					local div = row:FindFirstChild("SoyHubDivider")
+					if not div then
+						div = Instance.new("Frame")
+						div.Name = "SoyHubDivider"
+						div.BorderSizePixel = 0
+						div.ZIndex = 2
+						div.Parent = row
+					end
+					setIfChanged(div, "Position", UDim2.new(0, 8, 1, -1))
+					setIfChanged(div, "Size", UDim2.new(1, -16, 0, 1))
+					setIfChanged(div, "BackgroundColor3", lightGreen())
+					setIfChanged(div, "BackgroundTransparency", 0.68)
+				end
+			end
+		elseif d:IsA("Frame") and d.Name == "Header" then
+			local hdiv = d:FindFirstChild("SoyHubHeaderDivider")
+			if not hdiv then
+				hdiv = Instance.new("Frame")
+				hdiv.Name = "SoyHubHeaderDivider"
+				hdiv.BorderSizePixel = 0
+				hdiv.ZIndex = 2
+				hdiv.Parent = d
+			end
+			setIfChanged(hdiv, "Position", UDim2.new(0, 8, 1, 0))
+			setIfChanged(hdiv, "Size", UDim2.new(1, -16, 0, 1))
+			setIfChanged(hdiv, "BackgroundColor3", lightGreen())
+			setIfChanged(hdiv, "BackgroundTransparency", 0.42)
+		elseif d:IsA("Frame") and d.Name == "Toggle" and d:FindFirstChild("ToggleName") then
+			local nameObj = d:FindFirstChild("ToggleName")
+			local icon = d:FindFirstChild("SoyHubFeatureIcon")
+			local badge = d:FindFirstChild("SoyHubBindBadge")
+			local sw = d:FindFirstChild("Toggle")
+			if icon then
+				setIfChanged(icon, "AnchorPoint", Vector2.new(0, 0.5))
+				setIfChanged(icon, "Position", UDim2.new(0, 6, 0.5, 0))
+				setIfChanged(icon, "Size", UDim2.fromOffset(14, 14))
+			end
+			if badge then
+				setIfChanged(badge, "AnchorPoint", Vector2.new(1, 0.5))
+				setIfChanged(badge, "Position", UDim2.new(1, -36, 0.5, 0))
+				setIfChanged(badge, "Size", UDim2.fromOffset(48, 18))
+				setIfChanged(badge, "TextSize", 10)
+			end
+			if sw and sw:IsA("GuiObject") then
+				setIfChanged(sw, "AnchorPoint", Vector2.new(1, 0.5))
+				setIfChanged(sw, "Size", UDim2.fromOffset(28, 18))
+			end
+			if nameObj then
+				setIfChanged(nameObj, "AnchorPoint", Vector2.new(0, 0.5))
+				setIfChanged(nameObj, "Position", UDim2.new(0, 26, 0.5, 0))
+				setIfChanged(nameObj, "Size", UDim2.new(1, -108, 1, 0))
+				setIfChanged(nameObj, "TextWrapped", false)
+				setIfChanged(nameObj, "TextXAlignment", Enum.TextXAlignment.Left)
+				setIfChanged(nameObj, "TextYAlignment", Enum.TextYAlignment.Center)
+				pcall(function() setIfChanged(nameObj, "TextTruncate", Enum.TextTruncate.None) end)
+				fitTextSize(nameObj, 12, 9)
+			end
+		elseif d:IsA("ImageLabel") and d.Name == "DropdownImage" then
+			setIfChanged(d, "AnchorPoint", Vector2.new(1, 0))
+			setIfChanged(d, "Position", UDim2.new(1, -8, 0, 12))
+			setIfChanged(d, "Size", UDim2.fromOffset(14, 14))
+			setIfChanged(d, "ImageColor3", lightGreen())
+		elseif d:IsA("TextButton") and d.Name == "Interact" and d.Parent and d.Parent.Name == "Dropdown" then
+			setIfChanged(d, "AnchorPoint", Vector2.new(0, 0))
+			setIfChanged(d, "Position", UDim2.new(0, 0, 0, 0))
+			setIfChanged(d, "Size", UDim2.new(1, 0, 0, 38))
+		elseif isText(d) then
+			if d.Name == "DropdownName" then
+				setIfChanged(d, "AnchorPoint", Vector2.new(0, 0))
+				setIfChanged(d, "Position", UDim2.new(0, 10, 0, 0))
+				-- fixed header-row height so it never stretches when Maclib expands the dropdown
+				setIfChanged(d, "Size", UDim2.new(1, -34, 0, 38))
+				setIfChanged(d, "TextWrapped", false)
+				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
+				fitTextSize(d, 11, 9)
+			elseif d.Name == "SliderName" then
+				setIfChanged(d, "TextWrapped", false)
+				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
+				fitTextSize(d, 11, 9)
+			elseif d.Name == "OptionName" or d.Name == "KeybindName"
+				or d.Name == "ButtonInteract" or d.Name == "InputField" or d.Name == "SliderValue"
+				or d.Name == "SearchBox" then
+				setIfChanged(d, "TextWrapped", false)
+				fitTextSize(d, 11, 9)
+			elseif d.Name == "Checkmark" then
+				setIfChanged(d, "TextSize", 12)
+				setIfChanged(d, "TextColor3", lightGreen())
+			elseif d.Name == "ParagraphBody" or d.Name == "SubLabel" or d.Name == "LabelText" then
+				setIfChanged(d, "TextSize", 10)
+				setIfChanged(d, "TextWrapped", true)
+			elseif d.Name == "HeaderText" then
+				fitTextSize(d, 12, 10)
+			end
+			if d.Name ~= "Title" then setIfChanged(d, "RichText", false) end
+			if d.Name == "DropdownName" or d.Name == "SliderName" or d.Name == "ButtonInteract"
+				or d.Name == "OptionName" then
+				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
+			elseif d.Name == "HeaderText" or d.Name == "SliderValue" then
+				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Center)
+			end
+		end
+	end
+end
+
+-- Sharp straight-line "Super S" graffiti mark (6 angular strokes, no pixel blocks / no box)
+local superSStrokes = {
+	{ 0.92, 0.06,  0.16, 0.06 }, -- top bar
+	{ 0.16, 0.06,  0.10, 0.42 }, -- upper left slant
+	{ 0.10, 0.42,  0.88, 0.54 }, -- middle diagonal
+	{ 0.88, 0.54,  0.90, 0.94 }, -- lower right slant
+	{ 0.90, 0.94,  0.10, 0.94 }, -- bottom bar
+	{ 0.10, 0.94,  0.24, 0.76 }, -- sharp tail flick
+}
+local function layoutSuperS(host, w, h, thick, strokeName)
+	for i, seg in ipairs(superSStrokes) do
+		local line = host:FindFirstChild(strokeName .. i)
+		if not line then
+			line = Instance.new("Frame")
+			line.Name = strokeName .. i
+			line:SetAttribute("StrokeIndex", i)
+			line.BorderSizePixel = 0
+			line.AnchorPoint = Vector2.new(0.5, 0.5)
+			line.ZIndex = host.ZIndex
+			line.Parent = host
+		end
+		local x1, y1, x2, y2 = seg[1] * w, seg[2] * h, seg[3] * w, seg[4] * h
+		local dx, dy = x2 - x1, y2 - y1
+		local len = math.sqrt(dx * dx + dy * dy)
+		setIfChanged(line, "Size", UDim2.fromOffset(math.max(2, len + thick * 0.55), thick))
+		setIfChanged(line, "Position", UDim2.fromOffset((x1 + x2) * 0.5, (y1 + y2) * 0.5))
+		setIfChanged(line, "Rotation", math.deg(math.atan2(dy, dx)))
+		setIfChanged(line, "BackgroundColor3", appearance.accent or Color3.fromRGB(92,255,138))
+		setIfChanged(line, "BackgroundTransparency", 0)
+	end
+end
+local function ensureSuperSLogo(sidebar)
+	if not sidebar then return end
+	local sg = sidebar:FindFirstChild("SidebarGroup")
+	local ui = sg and sg:FindFirstChild("UserInfo")
+	if ui and ui.Visible then ui.Visible = false end
+	local tabs = sg and sg:FindFirstChild("TabSwitchers")
+	local sw = sidebar.AbsoluteSize.X
+	local logoW = math.clamp(math.floor(sw * 0.66), 120, 172)
+	local logoH = math.floor(logoW * 0.78)
+	local thick = math.max(6, math.floor(logoW * 0.075))
+	local host = sg or sidebar
+	local logo = host:FindFirstChild("SoyHubBrandS")
+	if logo and logo:GetAttribute("Pattern") ~= "line6" then pcall(function() logo:Destroy() end); logo = nil end
+	if not logo then
+		logo = Instance.new("Frame")
+		logo.Name = "SoyHubBrandS"
+		logo:SetAttribute("Pattern", "line6")
+		logo.BackgroundTransparency = 1
+		logo.BorderSizePixel = 0
+		logo.AnchorPoint = Vector2.new(0.5, 0.5)
+		logo.ZIndex = 3
+		logo.Parent = host
+	end
+	STATE.superSLogoInfo = { w = logoW, h = logoH, thick = thick }
+	layoutSuperS(logo, logoW, logoH, thick, "SoyHubBrandSStroke")
+	-- gentle rock + pulse (small, smooth)
+	if STATE.logoLoop and STATE.logoLoop.Connected == false then STATE.logoLoop = nil end
+	if not STATE.logoLoop then
+		local lastLogoPulse = 0
+		STATE.logoLoop = RunService.Heartbeat:Connect(function()
+			local now = os.clock()
+			if now - lastLogoPulse < 0.033 then return end
+			lastLogoPulse = now
+			local b = getBase()
+			local host = b and b:FindFirstChild("Sidebar") and b.Sidebar:FindFirstChild("SidebarGroup")
+			local mark = host and host:FindFirstChild("SoyHubBrandS")
+			if not mark or not mark.Parent then return end
+			local info = STATE.superSLogoInfo or { w = 154, h = 120, thick = 11 }
+			local t = now * 1.6
+			mark.Rotation = math.sin(t) * 3.2
+			local sc = 1 + 0.032 * math.sin(t * 1.35 + 0.6)
+			for i, seg in ipairs(superSStrokes) do
+				local line = mark:FindFirstChild("SoyHubBrandSStroke" .. i)
+				if line then
+					local x1, y1, x2, y2 = seg[1] * info.w, seg[2] * info.h, seg[3] * info.w, seg[4] * info.h
+					local dx, dy = x2 - x1, y2 - y1
+					local len = math.sqrt(dx * dx + dy * dy)
+					line.Size = UDim2.fromOffset((len + info.thick * 0.55) * sc, info.thick * sc)
+					line.Position = UDim2.fromOffset(info.w * 0.5 + ((x1 + x2) * 0.5 - info.w * 0.5) * sc,
+						info.h * 0.5 + ((y1 + y2) * 0.5 - info.h * 0.5) * sc)
+				end
+			end
+		end)
+	end
+	setIfChanged(logo, "Size", UDim2.fromOffset(logoW, logoH))
+	setIfChanged(logo, "Position", UDim2.new(0.5, 0, 1, -(logoH * 0.5 + 24)))
+	if tabs then setIfChanged(tabs, "Size", UDim2.new(1, 0, 1, -(logoH + 48))) end
+end
+
+local function appearanceSignature()
+	local a = appearance
+	return table.concat({
+		tostring(a.theme), tostring(a.uiPreset), tostring(a.accent), tostring(a.base), tostring(a.sidebar),
+		tostring(a.section), tostring(a.text), tostring(a.dim), tostring(a.uiFont), tostring(a.headerFont),
+		tostring(a.corner), tostring(a.cornerRadius), tostring(a.glass), tostring(a.bgT), tostring(a.panelT),
+		tostring(a.width), tostring(a.height), tostring(a.scale), tostring(a.guiGlow),
+	}, "|")
+end
+
+local function applyAppearance()
+	appearance.accent = appearance.accent or Color3.fromRGB(92,255,138)
+	appearance.base = appearance.base or Color3.fromRGB(6,10,8)
+	appearance.sidebar = appearance.sidebar or Color3.fromRGB(8,14,11)
+	appearance.section = appearance.section or Color3.fromRGB(12,22,16)
+	appearance.text = appearance.text or Color3.fromRGB(220,255,228)
+	appearance.dim = appearance.dim or Color3.fromRGB(110,160,125)
+	appearance.input = appearance.input or Color3.fromRGB(16,30,22)
+	local gui = getMaclibScreenGui()
+	if not gui then return end
+	local base = gui:FindFirstChild("Base")
+	if not base then return end
+
+	STATE.styleBusy = true
+	applyMenuSize()
+	local sig = appearanceSignature()
+	local full = STATE.forceStyle == true or STATE.lastStyleSig ~= sig
+	STATE.forceStyle = nil
+	STATE.lastStyleSig = sig
+
+	-- Slim sidebar, but keep title readable (no collapsing/cutoff)
+	local sidebar = base:FindFirstChild("Sidebar")
+	local content = base:FindFirstChild("Content")
+	local targetSidebar = 200
+	if sidebar and content then
+		local baseW = base.AbsoluteSize.X
+		targetSidebar = math.floor(math.clamp(baseW * 0.36, 190, 235) + 0.5)
+		if math.abs(sidebar.AbsoluteSize.X - targetSidebar) > 2 then
+			sidebar.Size = UDim2.new(0, targetSidebar, 1, 0)
+			content.Size = UDim2.new(1, -targetSidebar, 1, 0)
+		end
+		ensureSuperSLogo(sidebar)
+	end
+
+	-- hide Maclib window controls / move icon (we use our own)
+	if full then
+	for _, d in ipairs(base:GetDescendants()) do
+		if (d.Name == "WindowControls" or d.Name == "MoveIcon") and d:IsA("GuiObject") then
+			d.Visible = false
+			if d.Name == "WindowControls" then d.Size = UDim2.new(1, 0, 0, 0) end
+		end
+		-- remove Maclib global-settings gear (moved to Menu tab) and its shadowy overlay bits
+		if d.Name == "GlobalSettingsButton" and d:IsA("GuiObject") then
+			d.Visible = false
+		end
+		if d:IsA("GuiObject") and (d.Name == "AcrylicOverlay" or d.Name == "AcrylicShadow" or d.Name == "Shadow" or d.Name == "DropShadow") then
+			d.Visible = false
+		end
+		if d:IsA("ImageLabel") then
+			local img = string.lower(d.Image or "")
+			if img:find("shadow") or img:find("blur") then
+				if d.AbsolutePosition.Y < (base.AbsolutePosition.Y + 90) and d.AbsolutePosition.X < (base.AbsolutePosition.X + (base.AbsoluteSize.X * 0.75)) then
+					d.ImageTransparency = 1
+					d.Visible = false
+				end
+			end
+		end
+	end
+	end
+
+	-- align top header so "SOYHUB UNIVERSAL" sits at the very top-left corner
+	-- and matches the topbar/tab-name segment on the right
+	local info = sidebar and sidebar:FindFirstChild("Information")
+	local holder = info and info:FindFirstChild("InformationHolder")
+	local titleFrame = holder and holder:FindFirstChild("TitleFrame")
+	local topbar = (base:FindFirstChild("Content") and base.Content:FindFirstChild("Topbar")) or base:FindFirstChild("Topbar")
+	local headerH = 52
+	if info and info:IsA("GuiObject") then
+		info.Position = UDim2.new(0, 0, 0, 0)
+		info.Size = UDim2.new(1, 0, 0, headerH)
+		info.BackgroundTransparency = (appearance.glass and appearance.panelT or 0)
+		pcall(function() info.BackgroundColor3 = appearance.sidebar or Color3.fromRGB(8,14,11) end)
+		info.BorderSizePixel = 0
+		info.ClipsDescendants = false
+	end
+	-- kill Maclib top-left shadow/overlay bar that dims the title/notification/account area
+	local winControls = base:FindFirstChild("WindowControls", true)
+	if winControls and winControls:IsA("GuiObject") then
+		winControls.Visible = false
+		winControls.BackgroundTransparency = 1
+		winControls.Size = UDim2.new(1, 0, 0, 0)
+	end
+	for _, name in ipairs({"Shadow","DropShadow","AcrylicShadow","AcrylicOverlay","TitlebarShadow","TopbarShadow","Blur","Image"}) do
+		local obj = base:FindFirstChild(name, true)
+		if obj and obj:IsA("GuiObject") then
+			local p = obj.AbsolutePosition
+			local szz = obj.AbsoluteSize
+			local nearTopLeft = p.Y <= base.AbsolutePosition.Y + 90 and p.X <= base.AbsolutePosition.X + (base.AbsoluteSize.X * 0.75)
+			local wideBar = szz.X >= (base.AbsoluteSize.X * 0.45) and szz.Y <= 140
+			if nearTopLeft and wideBar then
+				obj.Visible = false
+				obj.BackgroundTransparency = 1
+				if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then obj.ImageTransparency = 1 end
+			end
+		end
+	end
+	if full then
+	for _, d in ipairs(base:GetDescendants()) do
+		if d:IsA("GuiObject") and d.Visible and d.BackgroundTransparency < 1 then
+			local p = d.AbsolutePosition
+			local szz = d.AbsoluteSize
+			local nearTopLeft = p.Y <= base.AbsolutePosition.Y + 90 and p.X <= base.AbsolutePosition.X + 30
+			local wideBar = szz.X >= (base.AbsoluteSize.X * 0.45) and szz.Y >= 18 and szz.Y <= 140
+			local darkish = d.BackgroundColor3.R < 0.2 and d.BackgroundColor3.G < 0.2 and d.BackgroundColor3.B < 0.2
+			local looksLikeOverlay = darkish and d.BackgroundTransparency > 0.05
+			if nearTopLeft and wideBar and looksLikeOverlay and d.Name ~= "Sidebar" and d.Name ~= "Topbar" and d.Name ~= "Information" and d.Name ~= "Content" and d.Name ~= "SoyHubGlow" and d.Name ~= "SoyHubBgLayer" then
+				d.BackgroundTransparency = 1
+				d.Visible = false
+			end
+		end
+	end
+	end
+	if holder and holder:IsA("GuiObject") then
+		holder.Position = UDim2.new(0, 0, 0, 0)
+		holder.Size = UDim2.new(1, 0, 1, 0)
+	end
+	if titleFrame and titleFrame:IsA("GuiObject") then
+		local lay = titleFrame:FindFirstChildOfClass("UIListLayout")
+		if lay then pcall(function() lay:Destroy() end) end
+		titleFrame.AnchorPoint = Vector2.new(0, 0)
+		titleFrame.Position = UDim2.new(0, 6, 0, 2)
+		titleFrame.Size = UDim2.new(1, -12, 1, -4)
+		titleFrame.AutomaticSize = Enum.AutomaticSize.None
+		titleFrame.BackgroundTransparency = 1
+		titleFrame.ClipsDescendants = false
+		-- mini straight-line Super S matching the big one, left of the title text
+		local mini = titleFrame:FindFirstChild("SoyHubMiniS")
+		if mini and mini:GetAttribute("Pattern") ~= "line6" then pcall(function() mini:Destroy() end); mini = nil end
+		if not mini then
+			mini = Instance.new("Frame")
+			mini.Name = "SoyHubMiniS"
+			mini:SetAttribute("Pattern", "line6")
+			mini.BackgroundTransparency = 1
+			mini.BorderSizePixel = 0
+			mini.Position = UDim2.fromOffset(2, 13)
+			mini.Size = UDim2.fromOffset(24, 18)
+			mini.ZIndex = 1
+			mini.Parent = titleFrame
+		end
+		layoutSuperS(mini, 24, 18, 2.5, "SoyHubMiniSStroke")
+	end
+	local titleLbl = titleFrame and titleFrame:FindFirstChild("Title")
+	local subLbl = titleFrame and titleFrame:FindFirstChild("Subtitle")
+	if titleLbl and titleLbl:IsA("TextLabel") then
+		titleLbl.Text = "SOYHUB UNIVERSAL"
+		titleLbl.Position = UDim2.fromOffset(30, 4)
+		titleLbl.Size = UDim2.new(1, -34, 0, 20)
+		titleLbl.TextSize = 15
+		titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+		titleLbl.TextYAlignment = Enum.TextYAlignment.Center
+		titleLbl.TextWrapped = false
+		titleLbl.TextColor3 = appearance.text or Color3.fromRGB(220,255,228)
+		pcall(function() titleLbl.TextTruncate = Enum.TextTruncate.None end)
+		titleLbl.AutomaticSize = Enum.AutomaticSize.None
+	end
+	if subLbl and subLbl:IsA("TextLabel") then
+		subLbl.Text = string.lower(EXECUTOR_NAME or "executor") .. "  |  ready"
+		subLbl.Position = UDim2.fromOffset(30, 23)
+		subLbl.Size = UDim2.new(1, -34, 0, 14)
+		subLbl.TextSize = 10
+		subLbl.TextXAlignment = Enum.TextXAlignment.Left
+		subLbl.TextYAlignment = Enum.TextYAlignment.Center
+		subLbl.TextWrapped = false
+		subLbl.TextColor3 = appearance.dim or Color3.fromRGB(110,170,130)
+		pcall(function() subLbl.TextTruncate = Enum.TextTruncate.None end)
+		subLbl.AutomaticSize = Enum.AutomaticSize.None
+	end
+	if topbar and topbar:IsA("GuiObject") then
+		topbar.Position = UDim2.new(0, 0, 0, 0)
+		topbar.Size = UDim2.new(1, 0, 0, headerH)
+		pcall(function() topbar.BackgroundColor3 = appearance.sidebar or Color3.fromRGB(8,14,11) end)
+		topbar.BackgroundTransparency = (appearance.glass and appearance.panelT or 0)
+		topbar.ClipsDescendants = false
+		local topElements = topbar:FindFirstChild("Elements")
+		if topElements and topElements:IsA("GuiObject") then
+			topElements.ClipsDescendants = false
+			topElements.Size = UDim2.new(1, 0, 1, 0)
+			topElements.Position = UDim2.new(0, 0, 0, 0)
+		end
+	end
+	-- push sidebar tab group below the aligned header
+	local sidebarGroup = sidebar and sidebar:FindFirstChild("SidebarGroup")
+	if sidebarGroup and sidebarGroup:IsA("GuiObject") then
+		sidebarGroup.Position = UDim2.new(0, 0, 0, headerH)
+		sidebarGroup.Size = UDim2.new(1, 0, 1, -headerH)
+	end
+	-- align content elements under topbar (same header height so segments connect)
+	local contentFrame = base:FindFirstChild("Content")
+	local elements = contentFrame and contentFrame:FindFirstChild("Elements")
+	if elements and elements:IsA("GuiObject") then
+		elements.Position = UDim2.new(0, 0, 0, headerH)
+		elements.Size = UDim2.new(1, 0, 1, -headerH)
+	end
+
+	if full then
+		styleObject(base, base)
+		for _, d in ipairs(gui:GetDescendants()) do
+			styleObject(d, base)
+		end
+		normalizeElementLayout(base)
+	end
+
+	local glow = ensureGlow()
+	if glow then
+		glow.Visible = appearance.guiGlow and base.Visible
+		glow.Position = UDim2.fromOffset(0, 0)
+		glow.Size = UDim2.fromScale(1, 1)
+		for _, c in ipairs(glow:GetChildren()) do
+			if c:IsA("Frame") then
+				local expand = c:GetAttribute("Expand") or 6
+				c.Position = UDim2.fromOffset(-expand, -expand)
+				c.Size = UDim2.new(1, expand * 2, 1, expand * 2)
+				c.BackgroundTransparency = 1
+				local stroke = c:FindFirstChildOfClass("UIStroke")
+				if stroke then
+					stroke.Color = appearance.accent or Color3.fromRGB(92,255,138)
+					stroke.Transparency = c:GetAttribute("StrokeT") or stroke.Transparency
+				end
+				local baseT = 0.98
+				if c.Name == "GlowLayer1" then baseT = 0.95 end
+				if c.Name == "GlowLayer2" then baseT = 0.92 end
+				if c.Name == "GlowLayer3" then baseT = 0.88 end
+				if c.Name == "GlowLayer4" then baseT = 0.84 end
+				-- soft fill + stroke gives blurred edge feel without being a rigid line
+				pcall(function() c.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+				c.BackgroundTransparency = baseT
+				if stroke then stroke.Transparency = math.max(0.65, baseT - 0.05) end
+				c.ZIndex = 0
+			end
+		end
+	end
+	refreshCustomControls()
+	enforceDropdownChecks(base)
+	if STATE.refreshAllBadges and (STATE.lastBadgeRefresh or 0) + 1.2 < os.clock() then
+		STATE.lastBadgeRefresh = os.clock()
+		pcall(STATE.refreshAllBadges)
+	end
+	if STATE.styleModeMenu then pcall(STATE.styleModeMenu) end
+	STATE.styleBusy = false
+end
+
+
+-- =========================
+-- Background (inside menu) + ambient (behind menu) + menu animations
+-- =========================
+local function ensureBgLayer()
+	local base = getBase()
+	if not base then return nil end
+	local layer = base:FindFirstChild("SoyHubBgLayer")
+	if not layer then
+		layer = Instance.new("Frame")
+		layer.Name = "SoyHubBgLayer"
+		layer.BackgroundTransparency = 1
+		layer.BorderSizePixel = 0
+		layer.Size = UDim2.fromScale(1, 1)
+		layer.ZIndex = 0
+		layer.ClipsDescendants = true
+		layer.Parent = base
+	end
+	return layer
+end
+
+local function clearBg()
+	local layer = ensureBgLayer()
+	if not layer then return end
+	for _, c in ipairs(layer:GetChildren()) do c:Destroy() end
+end
+
+local function makeDot(parent, pos, size, color, transparency, name)
+	local f = Instance.new("Frame")
+	f.Name = name or "Dot"
+	f.AnchorPoint = Vector2.new(0.5, 0.5)
+	f.Position = pos
+	f.Size = UDim2.fromOffset(size, size)
+	pcall(function() f.BackgroundColor3 = color end)
+	f.BackgroundTransparency = transparency
+	f.BorderSizePixel = 0
+	f.ZIndex = 0
+	f.Parent = parent
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(1, 0)
+	c.Parent = f
+	-- soft blur-like glow
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 1
+	stroke.Transparency = math.clamp(transparency + 0.15, 0, 1)
+	stroke.Color = color
+	stroke.Parent = f
+	return f
+end
+
+local function buildBackground(kind)
+	clearBg()
+	local layer = ensureBgLayer()
+	if not layer then return end
+	layer:SetAttribute("Kind", kind)
+
+	local function addGrid(alpha)
+		for x = 0, 1, 0.085 do
+			local line = Instance.new("Frame")
+			line.Name = "GridV"; pcall(function() line.BackgroundColor3 = Color3.fromRGB(255,255,255) end)
+			line.BackgroundTransparency = alpha; line.BorderSizePixel = 0
+			line.Position = UDim2.fromScale(x, 0); line.Size = UDim2.new(0, 1, 1, 0); line.ZIndex = 0; line.Parent = layer
+		end
+		for y = 0, 1, 0.12 do
+			local line = Instance.new("Frame")
+			line.Name = "GridH"; pcall(function() line.BackgroundColor3 = Color3.fromRGB(255,255,255) end)
+			line.BackgroundTransparency = alpha; line.BorderSizePixel = 0
+			line.Position = UDim2.fromScale(0, y); line.Size = UDim2.new(1, 0, 0, 1); line.ZIndex = 0; line.Parent = layer
+		end
+	end
+
+	if kind == "Grid" then
+		addGrid(0.94)
+	elseif kind == "Scanlines" then
+		for y = 0, 1, 0.04 do
+			local line = Instance.new("Frame")
+			line.Name = "Scan"; pcall(function() line.BackgroundColor3 = Color3.fromRGB(0,0,0) end)
+			line.BackgroundTransparency = 0.90; line.BorderSizePixel = 0
+			line.Position = UDim2.fromScale(0, y); line.Size = UDim2.new(1, 0, 0, 1); line.ZIndex = 0; line.Parent = layer
+		end
+	elseif kind == "Starfield" then
+		for _ = 1, 55 do
+			local star = makeDot(layer, UDim2.fromScale(math.random(), math.random()), math.random(1, 3), Color3.fromRGB(255,255,255), 0.35 + math.random() * 0.45, "Star")
+			star:SetAttribute("Phase", math.random() * math.pi * 2)
+			star:SetAttribute("Speed", 0.6 + math.random() * 1.4)
+		end
+	elseif kind == "Crosshair Glow" then
+		local glow = Instance.new("Frame")
+		glow.Name = "CrosshairGlow"; glow.AnchorPoint = Vector2.new(0.5, 0.5)
+		glow.Position = UDim2.fromScale(0.5, 0.5); glow.Size = UDim2.fromOffset(160, 160)
+		pcall(function() glow.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138); glow.BackgroundTransparency = 0.90 end)
+		glow.BorderSizePixel = 0; glow.ZIndex = 0; glow.Parent = layer
+		local c = Instance.new("UICorner") c.CornerRadius = UDim.new(1,0) c.Parent = glow
+		local g = Instance.new("UIGradient")
+		g.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.1), NumberSequenceKeypoint.new(1, 1) })
+		g.Parent = glow
+		local h = Instance.new("Frame")
+		h.Name = "CrossH"; h.AnchorPoint = Vector2.new(0.5,0.5); pcall(function() h.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+		h.BackgroundTransparency = 0.82; h.BorderSizePixel = 0; h.Size = UDim2.fromOffset(34, 1); h.ZIndex = 0; h.Parent = layer
+		local v = Instance.new("Frame")
+		v.Name = "CrossV"; v.AnchorPoint = Vector2.new(0.5,0.5); pcall(function() v.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+		v.BackgroundTransparency = 0.82; v.BorderSizePixel = 0; v.Size = UDim2.fromOffset(1, 34); v.ZIndex = 0; v.Parent = layer
+	elseif kind == "Aurora Dots" then
+		for _ = 1, 28 do
+			local d = makeDot(layer, UDim2.fromScale(math.random(), math.random()), math.random(2, 4), appearance.accent, 0.78, "AuroraDot")
+			d:SetAttribute("Phase", math.random() * math.pi * 2)
+			d:SetAttribute("Speed", 0.2 + math.random() * 0.5)
+			d:SetAttribute("BaseX", math.random())
+			d:SetAttribute("BaseY", math.random())
+		end
+	elseif kind == "Vignette" then
+		local vig = Instance.new("Frame")
+		vig.Name = "Vignette"
+		pcall(function() vig.BackgroundColor3 = Color3.new(0,0,0) end)
+		vig.BackgroundTransparency = 0.35
+		vig.BorderSizePixel = 0
+		vig.Size = UDim2.fromScale(1,1)
+		vig.ZIndex = 0
+		vig.Parent = layer
+		local g = Instance.new("UIGradient")
+		g.Rotation = 90
+		g.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.1),
+			NumberSequenceKeypoint.new(0.5, 0.75),
+			NumberSequenceKeypoint.new(1, 0.1)
+		})
+		g.Parent = vig
+		local edge = Instance.new("Frame")
+		edge.Name = "VignetteEdge"
+		pcall(function() edge.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+		edge.BackgroundTransparency = 0.90
+		edge.BorderSizePixel = 0
+		edge.Size = UDim2.fromScale(1,1)
+		edge.ZIndex = 0
+		edge.Parent = layer
+		local g2 = Instance.new("UIGradient")
+		g2.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.35),
+			NumberSequenceKeypoint.new(0.5, 1),
+			NumberSequenceKeypoint.new(1, 0.35)
+		})
+		g2.Parent = edge
+	elseif kind == "Matrix Rain" then
+		local chars = {"0","1","{","}","/","<",">","_","|","#","*","+","="}
+		for i = 1, 40 do
+			local lbl = Instance.new("TextLabel")
+			lbl.Name = "MatrixDrop"
+			lbl.BackgroundTransparency = 1
+			lbl.BorderSizePixel = 0
+			lbl.Text = chars[math.random(1,#chars)]
+			lbl.Font = Enum.Font.Code
+			lbl.TextSize = math.random(10, 14)
+			lbl.TextColor3 = appearance.accent or Color3.fromRGB(92,255,138)
+			lbl.TextTransparency = 0.65 + math.random() * 0.2
+			lbl.Size = UDim2.fromOffset(14, 14)
+			lbl.Position = UDim2.fromScale(math.random(), math.random())
+			lbl.ZIndex = 0
+			lbl.Parent = layer
+			lbl:SetAttribute("Speed", 0.08 + math.random() * 0.18)
+			lbl:SetAttribute("X", (i-1)/40)
+			lbl:SetAttribute("Y", math.random())
+		end
+	end
+
+	-- Theme-constant subtle animation layer (toggleable)
+	-- Each theme gets its own sleek motion: matrix rain / scan sweep / grid drift / aurora / pulse
+	local animKind = appearance.anim or "scan"
+	layer:SetAttribute("AnimKind", (appearance.menuAnim and animKind) or "none")
+	if appearance.menuAnim and animKind == "matrix" then
+		local chars = {"0","1","{","}","/","<",">","_","|","#","*","+","="}
+		for i = 1, 26 do
+			local lbl = Instance.new("TextLabel")
+			lbl.Name = "MatrixChar"
+			lbl.BackgroundTransparency = 1
+			lbl.BorderSizePixel = 0
+			lbl.Text = chars[math.random(1, #chars)]
+			lbl.Font = Enum.Font.Code
+			lbl.TextSize = math.random(10, 14)
+			lbl.TextColor3 = appearance.accent or Color3.fromRGB(92,255,138)
+			lbl.TextTransparency = 0.78
+			lbl.Size = UDim2.fromOffset(14, 14)
+			lbl.Position = UDim2.fromScale((i-1)/26, math.random())
+			lbl.ZIndex = 0
+			lbl.Parent = layer
+			lbl:SetAttribute("Speed", 0.05 + math.random() * 0.12)
+			lbl:SetAttribute("X", (i-1)/26)
+		end
+	elseif animKind == "scan" then
+		local sweep = Instance.new("Frame")
+		sweep.Name = "ScanSweep"
+		pcall(function() sweep.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+		sweep.BackgroundTransparency = 0.90
+		sweep.BorderSizePixel = 0
+		sweep.Size = UDim2.new(1, 0, 0, 80)
+		sweep.Position = UDim2.fromScale(0, -0.2)
+		sweep.ZIndex = 0
+		sweep.Parent = layer
+		local grad = Instance.new("UIGradient")
+		grad.Rotation = 90
+		grad.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.5, 0.65),
+			NumberSequenceKeypoint.new(1, 1)
+		})
+		grad.Parent = sweep
+	elseif animKind == "grid" then
+		addGrid(0.955)
+		local scan = Instance.new("Frame")
+		scan.Name = "GridScan"
+		pcall(function() scan.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+		scan.BackgroundTransparency = 0.93
+		scan.BorderSizePixel = 0
+		scan.Size = UDim2.new(1, 0, 0, 2)
+		scan.Position = UDim2.fromScale(0, 0)
+		scan.ZIndex = 0
+		scan.Parent = layer
+	elseif animKind == "aurora" then
+		for i = 1, 4 do
+			local bar = Instance.new("Frame")
+			bar.Name = "AuroraBar"
+			pcall(function() bar.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+			bar.BackgroundTransparency = 0.92
+			bar.BorderSizePixel = 0
+			bar.Size = UDim2.new(0.35, 0, 1.4, 0)
+			bar.Position = UDim2.fromScale((i-1) * 0.25, -0.2)
+			bar.ZIndex = 0
+			bar.Parent = layer
+			local g = Instance.new("UIGradient")
+			g.Rotation = 20 + i * 8
+			g.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1),
+				NumberSequenceKeypoint.new(0.5, 0.55),
+				NumberSequenceKeypoint.new(1, 1)
+			})
+			g.Parent = bar
+			bar:SetAttribute("Phase", i * 0.8)
+		end
+	elseif animKind == "pulse" then
+		local pulse = Instance.new("Frame")
+		pulse.Name = "Pulse"
+		pulse.AnchorPoint = Vector2.new(0.5, 0.5)
+		pulse.Position = UDim2.fromScale(0.75, 0.25)
+		pulse.Size = UDim2.fromOffset(220, 220)
+		pcall(function() pulse.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+		pulse.BackgroundTransparency = 0.94
+		pulse.BorderSizePixel = 0
+		pulse.ZIndex = 0
+		pulse.Parent = layer
+		local c = Instance.new("UICorner") c.CornerRadius = UDim.new(1,0) c.Parent = pulse
+		local g = Instance.new("UIGradient")
+		g.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.1), NumberSequenceKeypoint.new(1, 1) })
+		g.Parent = pulse
+	end
+end
+
+local sparkles = {}
+local lastSparkle = 0
+
+local function spawnSparkle(layer, x, y)
+	local s = Instance.new("Frame")
+	s.Name = "Sparkle"
+	s.AnchorPoint = Vector2.new(0.5, 0.5)
+	s.Position = UDim2.fromOffset(x, y)
+	s.Size = UDim2.fromOffset(2, 2)
+	pcall(function() s.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+	s.BackgroundTransparency = 0.1
+	s.BorderSizePixel = 0
+	s.ZIndex = 1
+	s.Parent = layer
+	local angle = math.rad(math.random(35, 145))
+	local speed = math.random(30, 85)
+	table.insert(sparkles, {
+		obj = s,
+		x = x, y = y,
+		vx = math.cos(angle) * speed * (math.random() < 0.5 and -0.6 or 0.6),
+		vy = math.abs(math.sin(angle)) * speed,
+		life = 0.5,
+		age = 0,
+	})
+end
+
+local function updateBackground(dt)
+	local layer = ensureBgLayer()
+	if not layer then return end
+	local kind = layer:GetAttribute("Kind") or "None"
+	local t = os.clock()
+
+	if kind == "Starfield" then
+		for _, c in ipairs(layer:GetChildren()) do
+			if c.Name == "Star" then
+				local phase = c:GetAttribute("Phase") or 0
+				local speed = (c:GetAttribute("Speed") or 1) * (appearance.bgAnimSpeed or 1)
+				local pulse = (math.sin(t * speed + phase) + 1) / 2
+				c.BackgroundTransparency = 0.25 + (1 - pulse) * 0.6
+				pcall(function() c.BackgroundColor3 = Color3.fromRGB(220, 235, 255):Lerp(appearance.accent or Color3.fromRGB(92,255,138), pulse * 0.35) end)
+			end
+		end
+	elseif kind == "Crosshair Glow" then
+		local base = getBase()
+		if not base then return end
+		local mouse = UserInputService:GetMouseLocation()
+		local inset = GuiService:GetGuiInset()
+		local relX = math.clamp((mouse.X - inset.X - base.AbsolutePosition.X) / math.max(base.AbsoluteSize.X, 1), 0, 1)
+		local relY = math.clamp((mouse.Y - inset.Y - base.AbsolutePosition.Y) / math.max(base.AbsoluteSize.Y, 1), 0, 1)
+		local px = relX * base.AbsoluteSize.X
+		local py = relY * base.AbsoluteSize.Y
+		local glow = layer:FindFirstChild("CrosshairGlow")
+		local h = layer:FindFirstChild("CrossH")
+		local v = layer:FindFirstChild("CrossV")
+		if glow then glow.Position = UDim2.fromScale(relX, relY); pcall(function() glow.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end) end
+		if h then h.Position = UDim2.fromScale(relX, relY); pcall(function() h.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end) end
+		if v then v.Position = UDim2.fromScale(relX, relY); pcall(function() v.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end) end
+
+		local moving = (mouse - (STATE.lastMouse or mouse)).Magnitude > 1.5
+		STATE.lastMouse = mouse
+		if appearance.sparkles and moving and (os.clock() - lastSparkle) > 0.03 then
+			lastSparkle = os.clock()
+			for _ = 1, math.clamp(math.floor(appearance.sparkleAmount or 2), 1, 8) do
+				local ox = (math.random() - 0.5) * 10
+				spawnSparkle(layer, px + ox, py + 8)
+			end
+		end
+	elseif kind == "Aurora Dots" then
+		for _, c in ipairs(layer:GetChildren()) do
+			if c.Name == "AuroraDot" then
+				local phase = c:GetAttribute("Phase") or 0
+				local speed = (c:GetAttribute("Speed") or 0.3) * (appearance.bgAnimSpeed or 1)
+				local bx = c:GetAttribute("BaseX") or 0.5
+				local by = c:GetAttribute("BaseY") or 0.5
+				local x = (bx + math.sin(t * speed + phase) * 0.06) % 1
+				local y = (by + math.cos(t * speed * 0.8 + phase) * 0.06) % 1
+				c.Position = UDim2.fromScale(x, y)
+				pcall(function() c.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+			end
+		end
+	elseif kind == "Vignette" then
+		local edge = layer:FindFirstChild("VignetteEdge")
+		if edge then
+			local pulse = 0.88 + (math.sin(t * 0.6 * (appearance.bgAnimSpeed or 1)) + 1) * 0.03
+			edge.BackgroundTransparency = pulse
+			pcall(function() edge.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+		end
+	elseif kind == "Matrix Rain" then
+		for _, c in ipairs(layer:GetChildren()) do
+			if c.Name == "MatrixDrop" and c:IsA("TextLabel") then
+				local speed = (c:GetAttribute("Speed") or 0.1) * (appearance.bgAnimSpeed or 1)
+				local x = c:GetAttribute("X") or 0
+				local y = ((c:GetAttribute("Y") or 0) + t * speed) % 1.1
+				c.Position = UDim2.fromScale(x, y - 0.05)
+				c.TextColor3 = appearance.accent or Color3.fromRGB(92,255,138)
+				c.TextTransparency = 0.62 + (math.sin(t * 1.5 + x * 30) + 1) * 0.08
+			end
+		end
+	end
+
+	-- update sparkles regardless of kind (if any exist)
+	for i = #sparkles, 1, -1 do
+		local sp = sparkles[i]
+		sp.age += dt
+		if not sp.obj or not sp.obj.Parent or sp.age >= sp.life then
+			if sp.obj and sp.obj.Parent then sp.obj:Destroy() end
+			table.remove(sparkles, i)
+		else
+			local alpha = sp.age / sp.life
+			sp.x = sp.x + sp.vx * dt
+			sp.y = sp.y + sp.vy * dt
+			sp.obj.Position = UDim2.fromOffset(sp.x, sp.y)
+			sp.obj.BackgroundTransparency = 0.1 + alpha * 0.9
+			pcall(function() sp.obj.BackgroundColor3 = (appearance.accent or Color3.fromRGB(92,255,138)):Lerp(Color3.new(1,1,1), 0.25) end)
+			local sz = math.max(1, math.floor(2 * (1 - alpha) + 0.5))
+			sp.obj.Size = UDim2.fromOffset(sz, sz)
+		end
+	end
+
+	-- theme-constant background animation
+	if appearance.menuAnim then
+		local animKind = appearance.anim or "scan"
+		if animKind == "matrix" then
+			for _, c in ipairs(layer:GetChildren()) do
+				if c.Name == "MatrixChar" and c:IsA("TextLabel") then
+					local speed = (c:GetAttribute("Speed") or 0.08) * (appearance.bgAnimSpeed or 1)
+					local x = c:GetAttribute("X") or 0
+					local y = (t * speed + x) % 1.1 - 0.05
+					c.Position = UDim2.fromScale(x, y)
+					c.TextColor3 = appearance.accent or Color3.fromRGB(92,255,138)
+					c.TextTransparency = 0.72 + (math.sin(t * 2 + x * 20) + 1) * 0.08
+				end
+			end
+		elseif animKind == "scan" then
+			local sweep = layer:FindFirstChild("ScanSweep")
+			if sweep then
+				local y = ((t * 0.12 * (appearance.bgAnimSpeed or 1)) % 1.4) - 0.2
+				sweep.Position = UDim2.fromScale(0, y)
+				pcall(function() sweep.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+			end
+		elseif animKind == "grid" then
+			local scan = layer:FindFirstChild("GridScan")
+			if scan then
+				scan.Position = UDim2.fromScale(0, (t * 0.08 * (appearance.bgAnimSpeed or 1)) % 1)
+				pcall(function() scan.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+			end
+		elseif animKind == "aurora" then
+			for _, c in ipairs(layer:GetChildren()) do
+				if c.Name == "AuroraBar" then
+					local phase = c:GetAttribute("Phase") or 0
+					local sp = (appearance.bgAnimSpeed or 1)
+					c.Position = UDim2.fromScale(0.1 + math.sin(t * 0.18 * sp + phase) * 0.25 + (phase * 0.08), -0.2 + math.cos(t * 0.12 * sp + phase) * 0.05)
+					pcall(function() c.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+				end
+			end
+		elseif animKind == "pulse" then
+			local pulse = layer:FindFirstChild("Pulse")
+			if pulse then
+				local sp = (appearance.bgAnimSpeed or 1)
+				local s2 = 180 + (math.sin(t * 0.8 * sp) + 1) * 35
+				pulse.Size = UDim2.fromOffset(s2, s2)
+				pulse.BackgroundTransparency = 0.92 + (math.sin(t * 0.8 * sp) + 1) * 0.02
+				pcall(function() pulse.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+			end
+		end
+	end
+end
+
+
+-- Ambient overlay BEHIND the menu (screen area). Menu sits above it.
+local function ensureAmbientLayer()
+	local gui = getMaclibScreenGui()
+	if not gui then return nil end
+	getgenv().__SoyHubGui = gui
+	local layer = gui:FindFirstChild("SoyHubAmbient")
+	if not layer then
+		layer = Instance.new("Frame")
+		layer.Name = "SoyHubAmbient"
+		layer.BackgroundTransparency = 1
+		layer.BorderSizePixel = 0
+		layer.Size = UDim2.fromScale(1, 1)
+		layer.ZIndex = 0
+		layer.Parent = gui
+	end
+	return layer
+end
+
+local ambientItems = {}
+local function clearAmbient()
+	local layer = ensureAmbientLayer()
+	if not layer then return end
+	for _, c in ipairs(layer:GetChildren()) do c:Destroy() end
+	ambientItems = {}
+end
+
+local function buildAmbient()
+	clearAmbient()
+	local layer = ensureAmbientLayer()
+	if not layer then return end
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+
+	local function addSnow(count)
+		for _ = 1, math.clamp(math.floor(count), 0, 250) do
+			local f = Instance.new("Frame")
+			f.Name = "Snow"; f.AnchorPoint = Vector2.new(0.5,0.5)
+			local x = math.random(0, math.floor(vp.X))
+			local y = math.random(0, math.floor(vp.Y))
+			f.Position = UDim2.fromOffset(x, y)
+			local size = math.random(2, 4)
+			f.Size = UDim2.fromOffset(size, size)
+			pcall(function() f.BackgroundColor3 = Color3.fromRGB(240, 248, 255) end)
+			f.BackgroundTransparency = 0.25 + math.random() * 0.35
+			f.BorderSizePixel = 0; f.ZIndex = 1; f.Parent = layer
+			local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(1,0); corner.Parent = f
+			-- soft blur/glow halo
+			local glow = Instance.new("ImageLabel")
+			glow.Name = "Glow"
+			glow.AnchorPoint = Vector2.new(0.5,0.5)
+			glow.Position = UDim2.fromScale(0.5,0.5)
+			glow.Size = UDim2.fromOffset(size*5, size*5)
+			glow.BackgroundTransparency = 1
+			glow.Image = "rbxassetid://5028857084" -- soft radial blur
+			glow.ImageColor3 = Color3.fromRGB(220,235,255)
+			glow.ImageTransparency = 0.72
+			glow.ScaleType = Enum.ScaleType.Fit
+			glow.ZIndex = 0
+			glow.Parent = f
+			-- motion blur trail
+			local trail = Instance.new("Frame")
+			trail.Name = "Trail"
+			trail.AnchorPoint = Vector2.new(0.5, 0)
+			trail.Position = UDim2.fromScale(0.5, 0.5)
+			trail.Size = UDim2.fromOffset(math.max(1, size-1), size*4)
+			pcall(function() trail.BackgroundColor3 = Color3.fromRGB(220,235,255) end)
+			trail.BackgroundTransparency = 0.82
+			trail.BorderSizePixel = 0
+			trail.ZIndex = 0
+			trail.Parent = f
+			local tc = Instance.new("UICorner"); tc.CornerRadius = UDim.new(1,0); tc.Parent = trail
+			local tg = Instance.new("UIGradient"); tg.Rotation = 90; tg.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.1), NumberSequenceKeypoint.new(1, 1)
+			}); tg.Parent = trail
+			table.insert(ambientItems, {obj=f, glow=glow, trail=trail, kind="snow", x=x, y=y, size=size, vy=math.random(18, 50), vx=math.random(-10,10), sway=math.random()*math.pi*2, speed=0.4+math.random()*0.8})
+		end
+	end
+	local function addStars(count)
+		for _ = 1, math.clamp(math.floor(count), 0, 300) do
+			local f = Instance.new("Frame")
+			f.Name = "AmbStar"; f.AnchorPoint = Vector2.new(0.5,0.5)
+			local x = math.random(0, math.floor(vp.X))
+			local y = math.random(0, math.floor(vp.Y))
+			f.Position = UDim2.fromOffset(x, y)
+			local size = math.random(2, 3)
+			f.Size = UDim2.fromOffset(size, size)
+			pcall(function() f.BackgroundColor3 = Color3.fromRGB(255,255,255) end)
+			f.BackgroundTransparency = 0.25 + math.random() * 0.35
+			f.BorderSizePixel = 0; f.ZIndex = 1; f.Parent = layer
+			local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(1,0); corner.Parent = f
+			local glow = Instance.new("ImageLabel")
+			glow.Name = "Glow"
+			glow.AnchorPoint = Vector2.new(0.5,0.5)
+			glow.Position = UDim2.fromScale(0.5,0.5)
+			glow.Size = UDim2.fromOffset(size*6, size*6)
+			glow.BackgroundTransparency = 1
+			glow.Image = "rbxassetid://5028857084"
+			glow.ImageColor3 = Color3.fromRGB(210,230,255)
+			glow.ImageTransparency = 0.68
+			glow.ScaleType = Enum.ScaleType.Fit
+			glow.ZIndex = 0
+			glow.Parent = f
+			table.insert(ambientItems, {obj=f, glow=glow, kind="star", x=x, y=y, phase=math.random()*math.pi*2, speed=0.5+math.random()*1.2, baseSize=size})
+		end
+	end
+	local function addClouds(count)
+		for _ = 1, math.clamp(math.floor(count), 0, 30) do
+			local f = Instance.new("Frame")
+			f.Name = "Cloud"; f.AnchorPoint = Vector2.new(0.5,0.5)
+			local x = math.random(0, math.floor(vp.X))
+			local y = math.random(20, math.floor(math.max(120, vp.Y * 0.35)))
+			f.Position = UDim2.fromOffset(x, y)
+			local w = math.random(120, 240)
+			local h = math.random(24, 46)
+			f.Size = UDim2.fromOffset(w, h)
+			pcall(function() f.BackgroundColor3 = Color3.fromRGB(210, 225, 245) end)
+			f.BackgroundTransparency = 0.90
+			f.BorderSizePixel = 0; f.ZIndex = 0; f.Parent = layer
+			local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(1,0); corner.Parent = f
+			local blur = Instance.new("ImageLabel")
+			blur.Name = "Blur"
+			blur.AnchorPoint = Vector2.new(0.5,0.5)
+			blur.Position = UDim2.fromScale(0.5,0.5)
+			blur.Size = UDim2.new(1, 30, 1, 30)
+			blur.BackgroundTransparency = 1
+			blur.Image = "rbxassetid://5028857084"
+			blur.ImageColor3 = Color3.fromRGB(210,225,245)
+			blur.ImageTransparency = 0.86
+			blur.ZIndex = 0
+			blur.Parent = f
+			table.insert(ambientItems, {obj=f, blur=blur, kind="cloud", x=x, y=y, vx=math.random(5, 12), w=w})
+		end
+	end
+
+	-- subtle breathing screen fade behind the menu (no corners / no cross)
+	local fade = Instance.new("Frame")
+	fade.Name = "SoyHubAmbientFade"
+	pcall(function() fade.BackgroundColor3 = Color3.new(0, 0, 0) end)
+	fade.BackgroundTransparency = 0.84
+	fade.BorderSizePixel = 0
+	fade.ZIndex = 0
+	fade.Parent = layer
+
+	if appearance.ambientSnow then addSnow(appearance.ambientSnowAmount or 70) end
+	if appearance.ambientStars then addStars(appearance.ambientStarAmount or 90) end
+	if appearance.ambientClouds then addClouds(appearance.ambientCloudAmount or 8) end
+end
+
+local function updateAmbient(dt)
+	local layer = ensureAmbientLayer()
+	if not layer then return end
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+	local t = os.clock()
+
+	for _, it in ipairs(ambientItems) do
+		local obj = it.obj
+		if obj and obj.Parent then
+			if it.kind == "snow" then
+				local speedMul = appearance.ambientSnowSpeed or 1
+				local sway = math.sin(t * (it.speed or 1) + (it.sway or 0)) * 12
+				it.x = (it.x or obj.AbsolutePosition.X) + ((it.vx + sway) * dt * speedMul)
+				it.y = (it.y or obj.AbsolutePosition.Y) + ((it.vy or 30) * dt * speedMul)
+				if it.y > vp.Y + 10 then it.y = -10; it.x = math.random(0, math.floor(vp.X)) end
+				if it.x < -10 then it.x = vp.X + 10 elseif it.x > vp.X + 10 then it.x = -10 end
+				obj.Position = UDim2.fromOffset(math.floor(it.x), math.floor(it.y))
+				-- soft motion blur / smooth trail
+				if it.trail and it.trail.Parent then
+					local trailLen = math.clamp((it.vy or 30) * 0.08 * speedMul + 2, 3, 10)
+					it.trail.Size = UDim2.fromOffset(math.max(1, (it.size or 2) - 1), trailLen)
+					it.trail.BackgroundTransparency = 0.78
+					it.trail.Rotation = math.clamp(sway * -1.2, -18, 18)
+				end
+				if it.glow and it.glow.Parent then
+					it.glow.ImageTransparency = 0.68 + (math.sin(t * 1.2 + (it.sway or 0)) + 1) * 0.05
+				end
+			elseif it.kind == "star" then
+				local speedMul = appearance.ambientStarSpeed or 1
+				local pulse = (math.sin(t * ((it.speed or 1) * speedMul) + (it.phase or 0)) + 1) / 2
+				obj.BackgroundTransparency = 0.18 + (1 - pulse) * 0.55
+				obj.Position = UDim2.fromOffset(it.x or obj.AbsolutePosition.X, it.y or obj.AbsolutePosition.Y)
+				if it.glow and it.glow.Parent then
+					local gSize = ((it.baseSize or 2) * 6) + pulse * 3
+					it.glow.Size = UDim2.fromOffset(gSize, gSize)
+					it.glow.ImageTransparency = 0.58 + (1 - pulse) * 0.22
+					it.glow.ImageColor3 = Color3.fromRGB(220,235,255):Lerp(appearance.accent, 0.15)
+				end
+			elseif it.kind == "cloud" then
+				local speedMul = appearance.ambientCloudSpeed or 1
+				it.x = (it.x or obj.AbsolutePosition.X) + ((it.vx or 8) * dt * speedMul)
+				if it.x > vp.X + (it.w or 120) then it.x = -((it.w or 120)) end
+				obj.Position = UDim2.fromOffset(math.floor(it.x), math.floor(it.y or obj.AbsolutePosition.Y))
+				if it.blur and it.blur.Parent then
+					it.blur.ImageTransparency = 0.84 + (math.sin(t * 0.15 + (it.x or 0) * 0.01) + 1) * 0.02
+				end
+			end
+		end
+	end
+end
+
+STATE.bgLoop = RunService.Heartbeat:Connect(function()
+	local now = os.clock()
+	if (STATE.lastBg or 0) + 0.05 > now then return end
+	local dt = now - (STATE.lastBg or now)
+	STATE.lastBg = now
+	updateBackground(dt)
+end)
+
+STATE.ambientLoop = RunService.Heartbeat:Connect(function()
+	local now = os.clock()
+	if (STATE.lastAmb or 0) + 0.05 > now then return end
+	local dt = now - (STATE.lastAmb or now)
+	STATE.lastAmb = now
+	local menuOpen = (STATE.window and STATE.window.GetState and STATE.window:GetState()) or false
+	local layer = ensureAmbientLayer()
+	if layer and layer.Visible ~= menuOpen then layer.Visible = menuOpen end
+	if menuOpen then
+		local fade = layer:FindFirstChild("SoyHubAmbientFade")
+		if fade then fade.BackgroundTransparency = 0.86 end
+		if appearance.ambientSnow or appearance.ambientStars or appearance.ambientClouds then
+			updateAmbient(dt)
+		end
+	end
+end)
+
+do
+-- =========================
+-- UI presets (SoyHub / Neverlose / Gamesense) + undo history
+-- =========================
+local UNDO_STACK = {}
+snapshotAppearance = function()
+	local t = {}
+	for k, v in pairs(appearance) do
+		if type(v) ~= "table" then t[k] = v end
+	end
+	return t
+end
+pushUndo = function(label)
+	table.insert(UNDO_STACK, { label = label, snap = snapshotAppearance(), themeOrder = themeOrder })
+	if #UNDO_STACK > 40 then table.remove(UNDO_STACK, 1) end
+end
+undoLast = function()
+	local e = table.remove(UNDO_STACK)
+	if not e then
+		Window:Notify({ Title = "SOYHUB", Description = "undo: nothing to undo", Lifetime = 2 })
+		return false
+	end
+	for k in pairs(appearance) do appearance[k] = nil end
+	for k, v in pairs(e.snap) do appearance[k] = v end
+	themeOrder = e.themeOrder or themeOrder
+	if themeDropdown then pcall(function() themeDropdown:UpdateSelection(appearance.theme) end) end
+	if STATE.applyUIPreset then STATE.applyUIPreset(appearance.uiPreset or "SoyHub Default", true) end
+	buildBackground(appearance.background or "None")
+	buildAmbient()
+	Window:Notify({ Title = "SOYHUB", Description = "undo: " .. tostring(e.label), Lifetime = 2 })
+	return true
+end
+STATE.pushUndo = pushUndo
+STATE.undoLast = undoLast
+
+applyUIPreset = function(name, keepColors)
+	local preset = UI_PRESETS[name] or UI_PRESETS["SoyHub Default"]
+	appearance.uiPreset = name
+	appearance.corner = preset.corner
+	appearance.cornerRadius = preset.cornerRadius
+	appearance.uiFont = preset.uiFont
+	appearance.headerFont = preset.headerFont
+	if not keepColors then
+		for k, v in pairs(preset) do
+			if type(v) ~= "table" and k ~= "corner" and k ~= "cornerRadius" and k ~= "uiFont"
+				and k ~= "headerFont" and k ~= "titleSize" and k ~= "tabSize"
+				and k ~= "headerTextSize" and k ~= "strokeTint" and k ~= "anim" then
+				appearance[k] = v
+			end
+		end
+		appearance.theme = (name == "SoyHub Default") and "Hacker Green" or name
+		if name == "SoyHub Default" and themes["Hacker Green"] then
+			for k, v in pairs(themes["Hacker Green"]) do appearance[k] = v end
+			for k, v in pairs(SOYHUB_DEFAULTS) do appearance[k] = v end
+			appearance.corner, appearance.cornerRadius = "sharp", 0
+		end
+		buildBackground(appearance.background or "None")
+		buildAmbient()
+	end
+	applyAppearance()
+end
+STATE.applyUIPreset = applyUIPreset
+
+-- =========================
+-- Menu tab (customize menu)
+-- =========================
+local menuLeft = tabs.Menu:Section({ Side = "Left" })
+local menuRight = tabs.Menu:Section({ Side = "Right" })
+
+menuLeft:Header({ Text = "ui presets" })
+menuLeft:Paragraph({ Header = "presets", Body = "Keep the SoyHub look, or switch to a Neverlose / Gamesense style UI preset." })
+
+menuLeft:Dropdown({
+	Name = "GUI Font",
+	Search = false,
+	Multi = false,
+	Required = true,
+	Options = guiFontOrder,
+	Default = 1,
+	Callback = function(value)
+		pushUndo("GUI font: " .. value)
+		appearance.uiFont = value
+		appearance.headerFont = value
+		applyAppearance()
+	end,
+}, "GUIFont")
+
+menuLeft:Dropdown({
+	Name = "ESP Font",
+	Search = false,
+	Multi = false,
+	Required = true,
+	Options = visualFontOrder,
+	Default = 3,
+	Callback = function(value)
+		pushUndo("ESP font: " .. value)
+		appearance.espFont = value
+	end,
+}, "VisualFont")
+
+menuLeft:Dropdown({
+	Name = "Visual Style",
+	Search = false,
+	Multi = false,
+	Required = true,
+	Options = visualStyleOrder,
+	Default = 1,
+	Callback = function(value)
+		pushUndo("visual style: " .. value)
+		appearance.visualStyle = value
+	end,
+}, "VisualStyle")
+
+-- ensure color defaults exist before UI colorpickers
+OPTS.espBoxColor = OPTS.espBoxColor or Color3.fromRGB(92,255,138)
+OPTS.espNameColor = OPTS.espNameColor or Color3.fromRGB(255,255,255)
+OPTS.espSkeletonColor = OPTS.espSkeletonColor or Color3.fromRGB(92,255,138)
+OPTS.espTracerColor = OPTS.espTracerColor or Color3.fromRGB(92,255,138)
+OPTS.espDistanceColor = OPTS.espDistanceColor or Color3.fromRGB(190,255,210)
+OPTS.espHeadDotColor = OPTS.espHeadDotColor or Color3.fromRGB(92,255,138)
+OPTS.espBoxColorVisible = OPTS.espBoxColorVisible or Color3.fromRGB(120,255,160)
+OPTS.espBoxColorHidden = OPTS.espBoxColorHidden or Color3.fromRGB(255,110,110)
+OPTS.espNameColorVisible = OPTS.espNameColorVisible or Color3.fromRGB(255,255,255)
+OPTS.espNameColorHidden = OPTS.espNameColorHidden or Color3.fromRGB(255,190,190)
+OPTS.espSkeletonColorVisible = OPTS.espSkeletonColorVisible or Color3.fromRGB(120,255,160)
+OPTS.espSkeletonColorHidden = OPTS.espSkeletonColorHidden or Color3.fromRGB(255,110,110)
+OPTS.espTracerColorVisible = OPTS.espTracerColorVisible or Color3.fromRGB(120,255,160)
+OPTS.espTracerColorHidden = OPTS.espTracerColorHidden or Color3.fromRGB(255,110,110)
+OPTS.espDistanceColorVisible = OPTS.espDistanceColorVisible or Color3.fromRGB(190,255,210)
+OPTS.espDistanceColorHidden = OPTS.espDistanceColorHidden or Color3.fromRGB(255,180,180)
+OPTS.espHeadDotColorVisible = OPTS.espHeadDotColorVisible or Color3.fromRGB(120,255,160)
+OPTS.espHeadDotColorHidden = OPTS.espHeadDotColorHidden or Color3.fromRGB(255,110,110)
+OPTS.chamsFillVisible = OPTS.chamsFillVisible or Color3.fromRGB(80,180,255)
+OPTS.chamsFillHidden = OPTS.chamsFillHidden or Color3.fromRGB(255,90,90)
+OPTS.chamsOutlineVisible = OPTS.chamsOutlineVisible or Color3.fromRGB(255,255,255)
+OPTS.chamsOutlineHidden = OPTS.chamsOutlineHidden or Color3.fromRGB(255,200,120)
+OPTS.lootTextColor = OPTS.lootTextColor or Color3.fromRGB(120,255,120)
+OPTS.worldAccentColor = OPTS.worldAccentColor or Color3.fromRGB(92,255,138)
+
+menuLeft:Colorpicker({
+	Name = "Accent",
+	Default = appearance.accent or Color3.fromRGB(92,255,138),
+	Callback = function(color)
+		pushUndo("accent color")
+		appearance.accent = color
+		applyUIPreset("SoyHub Default", true)
+	end,
+}, "AccentColor")
+
+menuLeft:Header({ Text = "menu" })
+menuLeft:Paragraph({ Header = "layout", Body = "Slim, sharp, fixed by default. Use size controls if you need it bigger/smaller." })
+
+menuLeft:Slider({
+	Name = "Menu Width",
+	Default = appearance.width,
+	Minimum = 560,
+	Maximum = 1100,
+	DisplayMethod = "Round",
+	Precision = 0,
+	Suffix = " px",
+	Callback = function(v) appearance.width = v; applyAppearance() end,
+}, "MenuWidth")
+
+menuLeft:Slider({
+	Name = "Menu Height",
+	Default = appearance.height,
+	Minimum = 420,
+	Maximum = 900,
+	DisplayMethod = "Round",
+	Precision = 0,
+	Suffix = " px",
+	Callback = function(v) appearance.height = v; applyAppearance() end,
+}, "MenuHeight")
+
+menuLeft:Slider({
+	Name = "GUI Scale",
+	Default = appearance.scale,
+	Minimum = 85,
+	Maximum = 130,
+	DisplayMethod = "Round",
+	Precision = 0,
+	Suffix = "%",
+	Callback = function(v) appearance.scale = v; applyAppearance() end,
+}, "MenuScale")
+
+menuLeft:Button({
+	Name = "Reset Menu Size",
+	Callback = function()
+		appearance.width, appearance.height, appearance.scale = DEFAULT_W, DEFAULT_H, 100
+		applyAppearance()
+	end,
+})
+
+menuLeft:Header({ Text = "color themes" })
+menuLeft:Paragraph({ Header = "themes", Body = "Pick a theme. When you pick one, it moves to the top of the list." })
+
+local function moveThemeToTop(name)
+	local out = { name }
+	for _, t in ipairs(themeOrder) do
+		if t ~= name then table.insert(out, t) end
+	end
+	themeOrder = out
+	return out
+end
+
+themeDropdown = menuLeft:Dropdown({
+	Name = "Theme",
+	Search = false,
+	Multi = false,
+	Required = true,
+	Options = themeOrder,
+	Default = 1,
+	Callback = function(value)
+		pushUndo("theme: " .. value)
+		if value == "Neverlose" or value == "Gamesense" then
+			applyUIPreset(value, false)
+			moveThemeToTop(value)
+			themeDropdown:ClearOptions()
+			themeDropdown:InsertOptions(themeOrder)
+			themeDropdown:UpdateSelection(value)
+			return
+		end
+		appearance.theme = value
+		appearance.uiPreset = "SoyHub Default"
+		local preset = themes[value]
+		if preset then
+			for k, v in pairs(preset) do appearance[k] = v end
+		end
+		appearance.corner = "sharp"
+		appearance.cornerRadius = 0
+		appearance.uiFont = "Code"
+		appearance.headerFont = "Code"
+		moveThemeToTop(value)
+		themeDropdown:ClearOptions()
+		themeDropdown:InsertOptions(themeOrder)
+		themeDropdown:UpdateSelection(value)
+		applyAppearance()
+		buildBackground(appearance.background)
+		buildAmbient()
+	end,
+}, "ColorTheme")
+
+menuLeft:Header({ Text = "background" })
+menuLeft:Dropdown({
+	Name = "Background",
+	Search = false,
+	Multi = false,
+	Required = true,
+	Options = bgNames,
+	Default = 2,
+	Callback = function(value)
+		appearance.background = value
+		buildBackground(value)
+	end,
+}, "MenuBackground")
+
+menuRight:Header({ Text = "effects" })
+menuRight:Toggle({
+	Name = "Menu Anim",
+	Default = appearance.menuAnim,
+	Callback = function(v) appearance.menuAnim = v; buildBackground(appearance.background) end,
+}, "MenuAnim")
+
+menuRight:Toggle({
+	Name = "Sparkles",
+	Default = appearance.sparkles,
+	Callback = function(v) appearance.sparkles = v end,
+}, "CrosshairSparkles")
+
+menuRight:Toggle({
+	Name = "GUI Glow",
+	Default = appearance.guiGlow,
+	Callback = function(v) appearance.guiGlow = v; applyAppearance() end,
+}, "GuiGlow")
+
+menuRight:SubLabel({ Text = "Glow is blurred (layered) + GUI-only." })
+menuRight:SubLabel({ Text = "No camera/DOF blur is used." })
+menuRight:Header({ Text = "ui" })
+menuRight:Toggle({
+	Name = "Notifications",
+	Default = Window:GetNotificationsState(),
+	Callback = function(v)
+		Window:SetNotificationsState(v)
+	end,
+}, "MenuNotifications")
+menuRight:Toggle({
+	Name = "Show User Info",
+	Default = Window:GetUserInfoState(),
+	Callback = function(v)
+		Window:SetUserInfoState(v)
+	end,
+}, "MenuShowUserInfo")
+
+menuRight:Slider({
+	Name = "Anim Speed",
+	Default = appearance.bgAnimSpeed,
+	Minimum = 0.2,
+	Maximum = 3,
+	DisplayMethod = "Value",
+	Precision = 1,
+	Suffix = "x",
+	Callback = function(v) appearance.bgAnimSpeed = v end,
+}, "BgAnimSpeed")
+menuRight:Slider({
+	Name = "Sparkle Count",
+	Default = appearance.sparkleAmount,
+	Minimum = 1,
+	Maximum = 8,
+	DisplayMethod = "Round",
+	Precision = 0,
+	Callback = function(v) appearance.sparkleAmount = v end,
+}, "SparkleAmount")
+
+-- =========================
+-- Settings tab
+-- =========================
+settingsLeft = tabs.Settings:Section({ Side = "Left" })
+settingsRight = tabs.Settings:Section({ Side = "Right" })
+
+settingsLeft:Header({ Text = "settings" })
+settingsLeft:Paragraph({ Header = "SoyHub", Body = "Global team check, config slots, panic/unload key. Right-click features for TOGGLE / HOLD / ALWAYS." })
+
+settingsLeft:Toggle({
+	Name = "Team Check",
+	Default = OPTS.teamCheck,
+	Callback = function(v)
+		OPTS.teamCheck = v
+		pcall(clearEsp)
+		for _, mirror in ipairs(STATE.teamCheckMirrors or {}) do
+			pcall(function() mirror:UpdateState(v) end)
+		end
+	end,
+}, "GlobalTeamCheck")
+
+local currentKey = Enum.KeyCode.RightControl
+settingsLeft:Keybind({
+	Name = "Menu Key",
+	Default = currentKey,
+	Callback = function() end,
+	onBinded = function(bind)
+		if bind and bind.EnumType == Enum.KeyCode then
+			currentKey = bind
+			Window:SetKeybind(bind)
+			Window:Notify({ Title = "SOYHUB", Description = "menu key = " .. tostring(bind.Name), Lifetime = 3 })
+		end
+	end,
+}, "MenuToggleKeybind")
+
+settingsLeft:Button({
+	Name = "Show Menu Key",
+	Callback = function()
+		Window:Notify({ Title = "SOYHUB", Description = "menu key = " .. tostring(currentKey.Name), Lifetime = 3 })
+	end,
+})
+
+settingsRight:Header({ Text = "ui" })
+settingsRight:Paragraph({ Header = "menu", Body = "UI toggles moved to the Menu tab." })
+
+settingsRight:Header({ Text = "config slots" })
+settingsRight:Paragraph({ Header = "slots", Body = "Save / load / delete named SoyHub config slots (appearance + feature modes + binds)." })
+
+local CONFIG_DIR = "soyhub_configs/"
+if makefolder then pcall(function() makefolder(CONFIG_DIR) end) end
+local function configPath(name) return CONFIG_DIR .. tostring(name):gsub("%W", "_") .. ".json" end
+local function listConfigSlots()
+	local out = {}
+	if listfiles then
+		pcall(function()
+			for _, f in ipairs(listfiles(CONFIG_DIR)) do
+				local n = string.match(f, "([^/\\]+)%.json$")
+				if n then table.insert(out, n) end
+			end
+		end)
+	end
+	table.sort(out)
+	if #out == 0 then out = { "empty" } end
+	return out
+end
+local slotDropdown
+local function refreshSlots()
+	local list = listConfigSlots()
+	if slotDropdown then
+		pcall(function()
+			slotDropdown:ClearOptions()
+			slotDropdown:InsertOptions(list)
+		end)
+	end
+	return list
+end
+local function encodeConfig(data)
+	if HttpService and HttpService.JSONEncode then
+		local ok, res = pcall(function() return HttpService:JSONEncode(data) end)
+		if ok then return res end
+	end
+	local parts = { "local d = {}" }
+	for k, v in pairs(data) do
+		if type(v) == "string" then parts[#parts+1] = "d[" .. string.format("%q", k) .. "]=" .. string.format("%q", v)
+		elseif type(v) == "number" or type(v) == "boolean" then parts[#parts+1] = "d[" .. string.format("%q", k) .. "]=" .. tostring(v) end
+	end
+	parts[#parts+1] = "return d"
+	return table.concat(parts, "\n")
+end
+local function decodeConfig(text)
+	if HttpService and HttpService.JSONDecode then
+		local ok, res = pcall(function() return HttpService:JSONDecode(text) end)
+		if ok and type(res) == "table" then return res end
+	end
+	local ok, fn = pcall(loadstring, text)
+	if ok and fn then
+		local ok2, res = pcall(fn)
+		if ok2 and type(res) == "table" then return res end
+	end
+	return nil
+end
+local function saveSlot(name)
+	if not name or name == "" or name == "empty" then return end
+	local data = { appearance = snapshotAppearance(), teamCheck = OPTS.teamCheck, opts = {}, features = {} }
+	for k, v in pairs(OPTS) do if type(v) ~= "table" and type(v) ~= "function" then data.opts[k] = tostring(v) end end
+	for id, f in pairs(FEATURES) do
+		data.features[id] = {
+			mode = f.mode,
+			key = (typeof(f.key) == "EnumItem") and tostring(f.key.EnumType) .. ":" .. tostring(f.key.Name) or nil,
+			state = f.state,
+		}
+	end
+	pcall(function() writefile(configPath(name), encodeConfig(data)) end)
+	Window:Notify({ Title = "SOYHUB", Description = "saved slot: " .. name, Lifetime = 2 })
+end
+local function loadSlot(name)
+	if not name or name == "" or name == "empty" then return end
+	local ok, text = pcall(function() return readfile(configPath(name)) end)
+	if not ok or not text then
+		Window:Notify({ Title = "SOYHUB", Description = "slot not found: " .. name, Lifetime = 3 })
+		return
+	end
+	local data = decodeConfig(text)
+	if not data then return end
+	pushUndo("load slot: " .. name)
+	if type(data.appearance) == "table" then
+		for k, v in pairs(data.appearance) do
+			if k == "accent" and typeof(v) ~= "Color3" then continue end
+			appearance[k] = v
+		end
+	end
+	if data.teamCheck ~= nil then
+		OPTS.teamCheck = data.teamCheck
+		for _, mirror in ipairs(STATE.teamCheckMirrors or {}) do pcall(function() mirror:UpdateState(data.teamCheck) end) end
+	end
+	if type(data.features) == "table" then
+		for id, saved in pairs(data.features) do
+			local f = FEATURES[id]
+			if f and saved then
+				if saved.mode then f.mode = saved.mode end
+				if saved.state ~= nil then f.state = saved.state end
+				if saved.key then
+					local et, kn = string.match(saved.key, "^(.-):(.+)$")
+					if et == "Enum.KeyCode" then f.key = Enum.KeyCode[kn]
+					elseif et == "Enum.UserInputType" then f.key = Enum.UserInputType[kn] end
+				end
+				refreshFeatureDisplay(f)
+				syncFeature(f)
+				pcall(function() if f.toggleObj then f.toggleObj:UpdateState(f.state) end end)
+			end
+		end
+	end
+	if STATE.applyUIPreset then STATE.applyUIPreset(appearance.uiPreset or "SoyHub Default", true) end
+	if themeDropdown then pcall(function() themeDropdown:UpdateSelection(appearance.theme) end) end
+	buildBackground(appearance.background or "None")
+	buildAmbient()
+	Window:Notify({ Title = "SOYHUB", Description = "loaded slot: " .. name, Lifetime = 2 })
+end
+slotDropdown = settingsRight:Dropdown({
+	Name = "Slot",
+	Search = false,
+	Multi = false,
+	Required = true,
+	Options = listConfigSlots(),
+	Default = 1,
+	Callback = function(v) OPTS.selectedSlot = v end,
+}, "ConfigSlotSelect")
+settingsRight:Button({ Name = "Save Slot", Callback = function() saveSlot(OPTS.selectedSlot) end }, "SaveSlotBtn")
+settingsRight:Button({ Name = "Load Slot", Callback = function() loadSlot(OPTS.selectedSlot) end }, "LoadSlotBtn")
+settingsRight:Button({
+	Name = "Delete Slot",
+	Callback = function()
+		local name = OPTS.selectedSlot
+		if name and name ~= "empty" then
+			pcall(function() delfile(configPath(name)) end)
+			refreshSlots()
+			Window:Notify({ Title = "SOYHUB", Description = "deleted slot: " .. name, Lifetime = 2 })
+		end
+	end,
+}, "DeleteSlotBtn")
+settingsRight:Button({
+	Name = "Refresh Slots",
+	Callback = function() refreshSlots() end,
+}, "RefreshSlotBtn")
+
+settingsRight:Header({ Text = "maclib config" })
+settingsRight:Paragraph({ Header = "configs", Body = "Maclib's built-in config manager:" })
+tabs.Settings:InsertConfigSection("Right")
+
+local colorsLeft = tabs.Colors:Section({ Side = "Left" })
+local colorsRight = tabs.Colors:Section({ Side = "Right" })
+colorsLeft:Header({ Name = "esp visible colors" })
+colorsLeft:Colorpicker({ Name = "Box Visible", Default = (OPTS.espBoxColorVisible) or Color3.fromRGB(120,255,160), Callback = function(v) OPTS.espBoxColorVisible = v; pcall(clearEsp) end }, "EspBoxColorVisible")
+colorsLeft:Colorpicker({ Name = "Name Visible", Default = (OPTS.espNameColorVisible) or Color3.fromRGB(120,255,160), Callback = function(v) OPTS.espNameColorVisible = v end }, "EspNameColorVisible")
+colorsLeft:Colorpicker({ Name = "Skeleton Visible", Default = (OPTS.espSkeletonColorVisible) or Color3.fromRGB(120,255,160), Callback = function(v) OPTS.espSkeletonColorVisible = v end }, "EspSkeletonColorVisible")
+colorsLeft:Colorpicker({ Name = "Tracer Visible", Default = (OPTS.espTracerColorVisible) or Color3.fromRGB(120,255,160), Callback = function(v) OPTS.espTracerColorVisible = v end }, "EspTracerColorVisible")
+colorsLeft:Colorpicker({ Name = "Distance Visible", Default = (OPTS.espDistanceColorVisible) or Color3.fromRGB(120,255,160), Callback = function(v) OPTS.espDistanceColorVisible = v end }, "EspDistanceColorVisible")
+colorsLeft:Colorpicker({ Name = "Head Dot Visible", Default = (OPTS.espHeadDotColorVisible) or Color3.fromRGB(120,255,160), Callback = function(v) OPTS.espHeadDotColorVisible = v end }, "EspHeadDotColorVisible")
+colorsLeft:Header({ Name = "chams colors" })
+colorsLeft:Colorpicker({ Name = "Chams Fill Visible", Default = (OPTS.chamsFillVisible) or Color3.fromRGB(120,255,160), Callback = function(v) OPTS.chamsFillVisible = v end }, "ChamsFillVisible")
+colorsLeft:Colorpicker({ Name = "Chams Fill Hidden", Default = (OPTS.chamsFillHidden) or Color3.fromRGB(255,110,110), Callback = function(v) OPTS.chamsFillHidden = v end }, "ChamsFillHidden")
+colorsLeft:Colorpicker({ Name = "Chams Outline Visible", Default = (OPTS.chamsOutlineVisible) or Color3.fromRGB(120,255,160), Callback = function(v) OPTS.chamsOutlineVisible = v end }, "ChamsOutlineVisible")
+colorsLeft:Colorpicker({ Name = "Chams Outline Hidden", Default = (OPTS.chamsOutlineHidden) or Color3.fromRGB(255,110,110), Callback = function(v) OPTS.chamsOutlineHidden = v end }, "ChamsOutlineHidden")
+
+colorsRight:Header({ Name = "esp hidden colors" })
+colorsRight:Colorpicker({ Name = "Box Hidden", Default = (OPTS.espBoxColorHidden) or Color3.fromRGB(255,110,110), Callback = function(v) OPTS.espBoxColorHidden = v; pcall(clearEsp) end }, "EspBoxColorHidden")
+colorsRight:Colorpicker({ Name = "Name Hidden", Default = (OPTS.espNameColorHidden) or Color3.fromRGB(255,110,110), Callback = function(v) OPTS.espNameColorHidden = v end }, "EspNameColorHidden")
+colorsRight:Colorpicker({ Name = "Skeleton Hidden", Default = (OPTS.espSkeletonColorHidden) or Color3.fromRGB(255,110,110), Callback = function(v) OPTS.espSkeletonColorHidden = v end }, "EspSkeletonColorHidden")
+colorsRight:Colorpicker({ Name = "Tracer Hidden", Default = (OPTS.espTracerColorHidden) or Color3.fromRGB(255,110,110), Callback = function(v) OPTS.espTracerColorHidden = v end }, "EspTracerColorHidden")
+colorsRight:Colorpicker({ Name = "Distance Hidden", Default = (OPTS.espDistanceColorHidden) or Color3.fromRGB(255,110,110), Callback = function(v) OPTS.espDistanceColorHidden = v end }, "EspDistanceColorHidden")
+colorsRight:Colorpicker({ Name = "Head Dot Hidden", Default = (OPTS.espHeadDotColorHidden) or Color3.fromRGB(255,110,110), Callback = function(v) OPTS.espHeadDotColorHidden = v end }, "EspHeadDotColorHidden")
+colorsRight:Header({ Name = "world / misc colors" })
+colorsRight:Colorpicker({ Name = "Loot Text Color", Default = (OPTS.lootTextColor) or Color3.fromRGB(255,255,255), Callback = function(v) OPTS.lootTextColor = v end }, "LootTextColor")
+colorsRight:Colorpicker({ Name = "World Accent Color", Default = (OPTS.worldAccentColor) or Color3.fromRGB(255,255,255), Callback = function(v) OPTS.worldAccentColor = v end }, "WorldAccentColor")
+
+settingsLeft:Header({ Text = "script" })
+settingsLeft:Button({
+	Name = "Unload SoyHub",
+	Callback = function()
+		pcall(function()
+			STATE.unloaded = true
+			if STATE.bgLoop then STATE.bgLoop:Disconnect() STATE.bgLoop = nil end
+			if STATE.ambientLoop then STATE.ambientLoop:Disconnect() STATE.ambientLoop = nil end
+			if STATE.uiScaleLockConn then STATE.uiScaleLockConn:Disconnect() STATE.uiScaleLockConn = nil end
+			if STATE.sizeEnforceConn then STATE.sizeEnforceConn:Disconnect() STATE.sizeEnforceConn = nil end
+			for _, v in pairs(STATE) do
+				if typeof(v) == "RBXScriptConnection" then pcall(function() v:Disconnect() end) end
+			end
+			local gui = getMaclibScreenGui()
+			if gui then pcall(function() gui:Destroy() end) end
+			local g = getgenv and getgenv().__SoyHubGui
+			if g and g.Parent then pcall(function() g:Destroy() end) end
+			if getgenv then getgenv().__SoyHubUIState = nil end
+		end)
+	end,
+})
+
+end
+
+-- =========================
+-- ADVANCED FEATURE CONTROLLERS (toggle / hold / always + right-click menu)
+-- =========================
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LocalPlayer = Players.LocalPlayer
+local Character = LocalPlayer and LocalPlayer.Character
+local function getChar()
+	local c = LocalPlayer and LocalPlayer.Character
+	if c and c.Parent then Character = c end
+	return Character
+end
+local function getHumanoid()
+	local c = getChar()
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+local function getRoot()
+	local c = getChar()
+	return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local FEATURES = {}
+local featureOrder = {}
+local activePanic = false
+
+STATE.features = FEATURES
+STATE.featureConns = STATE.featureConns or {}
+STATE.featureDrawings = STATE.featureDrawings or {}
+STATE.featureSaved = STATE.featureSaved or {}
+
+local function registerCleanup(fn)
+	if typeof(fn) == "RBXScriptConnection" then
+		table.insert(STATE.featureConns, function() fn:Disconnect() end)
+	else
+		table.insert(STATE.featureConns, fn)
+	end
+end
+
+local function restoreAllFeatures()
+	activePanic = true
+	for _, f in ipairs(featureOrder) do
+		f.state = false
+		if f.active then
+			f.active = false
+			pcall(function() if f.cfg.apply then f.cfg.apply(false, f) end end)
+		end
+		pcall(function() if f.toggleObj then f.toggleObj:UpdateState(false) end end)
+	end
+	for _, fn in ipairs(STATE.featureConns) do pcall(fn) end
+	STATE.featureConns = {}
+	for _, d in ipairs(STATE.featureDrawings) do pcall(function() d:Destroy() end) end
+	STATE.featureDrawings = {}
+	for k, v in pairs(STATE.featureSaved) do
+		pcall(function() STATE.featureSaved[k] = nil end)
+	end
+end
+STATE.refreshAllBadges = function()
+	for _, f in ipairs(featureOrder) do refreshFeatureDisplay(f) end
+	if openFeature then updateModeMenuText() end
+end
+STATE.restoreAllFeatures = restoreAllFeatures
+
+-- ---------- Keybind widget + right-click mode popup (ImGui-style) ----------
+local oldModeGui = gethui() and gethui():FindFirstChild("SoyHubModeMenu")
+if oldModeGui then oldModeGui:Destroy() end
+
+local modeHost = getMaclibScreenGui() or gethui()
+local modeLink = Instance.new("Frame")
+modeLink.Name = "SoyHubModeLink"
+pcall(function() modeLink.BackgroundColor3 = Color3.fromRGB(80, 255, 150) end)
+modeLink.BorderSizePixel = 0
+modeLink.Visible = false
+modeLink.ZIndex = 99
+modeLink.Parent = modeHost
+
+local modeFrame = Instance.new("Frame")
+modeFrame.Name = "SoyHubModeMenu"
+modeFrame.Size = UDim2.fromOffset(196, 146)
+modeFrame.Visible = false
+pcall(function() modeFrame.BackgroundColor3 = Color3.fromRGB(10, 15, 12) end)
+modeFrame.BackgroundTransparency = 0.04
+modeFrame.BorderSizePixel = 0
+modeFrame.ZIndex = 200
+modeFrame.Parent = modeHost
+local modeCorner = Instance.new("UICorner")
+modeCorner.CornerRadius = UDim.new(0, 8)
+modeCorner.Parent = modeFrame
+local modeStroke = Instance.new("UIStroke")
+modeStroke.Name = "ModeStroke"
+modeStroke.Color = Color3.fromRGB(80, 255, 150)
+modeStroke.Thickness = 1.2
+modeStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+modeStroke.Parent = modeFrame
+
+local function roundedBtn(name, text, x, y, w, h)
+	local b = Instance.new("TextButton")
+	b.Name = name
+	pcall(function() b.BackgroundColor3 = Color3.fromRGB(20, 30, 24) end)
+	b.BackgroundTransparency = 0.05
+	b.BorderSizePixel = 0
+	b.Font = Enum.Font.Code
+	b.TextSize = 10
+	b.TextXAlignment = Enum.TextXAlignment.Center
+	b.TextYAlignment = Enum.TextYAlignment.Center
+	b.TextColor3 = Color3.fromRGB(220, 245, 228)
+	b.Position = UDim2.fromOffset(x, y)
+	b.Size = UDim2.fromOffset(w, h)
+	b.ZIndex = 201
+	b.Text = text
+	b.AutoButtonColor = false
+	b.Parent = modeFrame
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 6)
+	c.Parent = b
+	local st = Instance.new("UIStroke")
+	st.Color = Color3.fromRGB(70, 110, 85)
+	st.Thickness = 1
+	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	st.Parent = b
+	return b
+end
+
+local modeTitle = Instance.new("TextLabel")
+modeTitle.Name = "Title"
+modeTitle.BackgroundTransparency = 1
+modeTitle.BorderSizePixel = 0
+modeTitle.Font = Enum.Font.Code
+modeTitle.TextSize = 10
+modeTitle.TextXAlignment = Enum.TextXAlignment.Center
+modeTitle.TextYAlignment = Enum.TextYAlignment.Center
+modeTitle.TextColor3 = Color3.fromRGB(220, 255, 230)
+modeTitle.Position = UDim2.fromOffset(6, 3)
+modeTitle.Size = UDim2.new(1, -12, 0, 16)
+modeTitle.ZIndex = 201
+modeTitle.Parent = modeFrame
+
+local modeBtns = {}
+local modeOptions = {
+	{ key = "Toggle", text = "TOGGLE" },
+	{ key = "Press",  text = "ON PRESS" },
+	{ key = "Hold",   text = "HOLD" },
+	{ key = "Always", text = "ALWAYS" },
+}
+for i, opt in ipairs(modeOptions) do
+	local col = (i - 1) % 2
+	local row = math.floor((i - 1) / 2)
+	local b = roundedBtn("ModeBtn_" .. opt.key, opt.text, 8 + col * 92, 22 + row * 24, 88, 20)
+	modeBtns[opt.key] = b
+end
+
+local modeSep = Instance.new("Frame")
+modeSep.Name = "Sep"
+pcall(function() modeSep.BackgroundColor3 = Color3.fromRGB(70, 110, 85) end)
+modeSep.BackgroundTransparency = 0.35
+modeSep.BorderSizePixel = 0
+modeSep.Position = UDim2.fromOffset(8, 72)
+modeSep.Size = UDim2.fromOffset(180, 1)
+modeSep.ZIndex = 201
+modeSep.Parent = modeFrame
+
+local modeQuick = {}
+local quickDefs = {
+	{ key = "Key",  text = "KEY/MOUSE", x = 8,   w = 80 },
+	{ key = "LMB",  text = "LMB",       x = 93,  w = 31 },
+	{ key = "RMB",  text = "RMB",       x = 128, w = 31 },
+	{ key = "MMB",  text = "MMB",       x = 163, w = 25 },
+}
+for _, q in ipairs(quickDefs) do
+	modeQuick[q.key] = roundedBtn("BindBtn_" .. q.key, q.text, q.x, 78, q.w, 20)
+end
+
+local modeUnbindBtn = roundedBtn("BindBtn_Unbind", "UNBIND", 8, 102, 88, 18)
+local modeDisableBtn = roundedBtn("BindBtn_Disable", "DISABLE", 100, 102, 88, 18)
+for _, b in ipairs({modeUnbindBtn, modeDisableBtn}) do
+	b.TextSize = 9
+	pcall(function() b.BackgroundColor3 = Color3.fromRGB(58, 22, 24) end)
+	b.TextColor3 = Color3.fromRGB(255, 170, 170)
+	local st = b:FindFirstChildOfClass("UIStroke")
+	if st then st.Color = Color3.fromRGB(180, 70, 75) st.Transparency = 0.1 end
+end
+
+local modeStatus = Instance.new("TextLabel")
+modeStatus.Name = "Status"
+modeStatus.BackgroundTransparency = 1
+modeStatus.Font = Enum.Font.Code
+modeStatus.TextSize = 9
+modeStatus.TextXAlignment = Enum.TextXAlignment.Center
+modeStatus.TextColor3 = Color3.fromRGB(130, 180, 145)
+modeStatus.Position = UDim2.fromOffset(6, 124)
+modeStatus.Size = UDim2.new(1, -12, 0, 12)
+modeStatus.ZIndex = 201
+modeStatus.Parent = modeFrame
+
+local modeFoot = Instance.new("TextLabel")
+modeFoot.Name = "Foot"
+modeFoot.BackgroundTransparency = 1
+modeFoot.Font = Enum.Font.Code
+modeFoot.TextSize = 8
+modeFoot.TextXAlignment = Enum.TextXAlignment.Center
+modeFoot.TextColor3 = Color3.fromRGB(110, 150, 125)
+modeFoot.Text = "> esc unbinds  |  right-click to open"
+modeFoot.Position = UDim2.fromOffset(6, 136)
+modeFoot.Size = UDim2.new(1, -12, 0, 10)
+modeFoot.ZIndex = 201
+modeFoot.Parent = modeFrame
+
+modeFrame.Size = UDim2.fromOffset(196, 150)
+
+local openFeature = nil
+local modeAnchor = nil
+local bindingMode = false
+local bindConn = nil
+local modeBaseConn = nil
+local modeArmedAt = 0
+local modeOpenedAt = 0
+
+-- keep synthetic mouse1 input from toggling LMB-bound features
+STATE.syntheticMouse1 = false
+STATE.mouse1pressSafe = function()
+	STATE.syntheticMouse1 = true
+	return pcall(mouse1press)
+end
+STATE.mouse1releaseSafe = function()
+	local r = pcall(mouse1release)
+	STATE.syntheticMouse1 = false
+	return r
+end
+STATE.mouse1clickSafe = function()
+	STATE.syntheticMouse1 = true
+	local r = pcall(mouse1click)
+	STATE.syntheticMouse1 = false
+	return r
+end
+
+local shortKeys = {
+	LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift", RightShift = "RShift",
+	LeftAlt = "LAlt", RightAlt = "RAlt", Space = "Space", Enter = "Enter", Backspace = "Bksp",
+	Escape = "Esc", CapsLock = "Caps", Tab = "Tab",
+}
+function keyLabel(k)
+	if not k then return "?" end
+	if k == Enum.UserInputType.MouseButton2 then return "RMB" end
+	if k == Enum.UserInputType.MouseButton1 then return "LMB" end
+	if k == Enum.UserInputType.MouseButton3 then return "MMB" end
+	if k.EnumType == Enum.KeyCode then
+		local n = tostring(k.Name or "?")
+		return shortKeys[n] or (#n > 6 and string.sub(n, 1, 6) or n)
+	end
+	return "?"
+end
+
+function formatBadge(f)
+	if f.mode == "Always" then return "ON" end
+	local prefix = (f.mode == "Hold" and "H") or (f.mode == "Press" and "P") or "T"
+	if not f.key then return prefix end
+	return prefix .. ":" .. keyLabel(f.key)
+end
+
+local function formatFeatureName(f)
+	return f.name
+end
+
+function inMenuArea(pos)
+	local b = getBase()
+	if b and b.Visible then
+		local ap, as = b.AbsolutePosition, b.AbsoluteSize
+		if pos.X >= ap.X and pos.X <= ap.X + as.X and pos.Y >= ap.Y and pos.Y <= ap.Y + as.Y then return true end
+	end
+	if modeFrame.Visible then
+		local ap, as = modeFrame.AbsolutePosition, modeFrame.AbsoluteSize
+		if pos.X >= ap.X and pos.X <= ap.X + as.X and pos.Y >= ap.Y and pos.Y <= ap.Y + as.Y then return true end
+	end
+	return false
+end
+
+local modeClickPos = Vector2.new(0, 0)
+function repositionMode()
+	if not modeFrame.Visible then return end
+	local b = getBase()
+	if not b then return end
+	local c = Workspace.CurrentCamera
+	local vp = c and c.ViewportSize or Vector2.new(1920, 1080)
+	local sx, sy = modeFrame.AbsoluteSize.X, modeFrame.AbsoluteSize.Y
+	local bx, by = b.AbsolutePosition.X, b.AbsolutePosition.Y
+	local bw, bh = b.AbsoluteSize.X, b.AbsoluteSize.Y
+	-- open right where the user right-clicked, kept cleanly on top of the menu
+	local x = math.clamp(modeClickPos.X - 24, bx + 6, math.max(bx + 6, bx + bw - sx - 6))
+	local y = math.clamp(modeClickPos.Y - 18, by + 6, math.max(by + 6, by + bh - sy - 6))
+	x = math.clamp(x, 4, math.max(4, vp.X - sx - 4))
+	y = math.clamp(y, 4, math.max(4, vp.Y - sy - 4))
+	modeFrame.Position = UDim2.fromOffset(x, y)
+	local offX = modeFrame.AbsolutePosition.X - x
+	local offY = modeFrame.AbsolutePosition.Y - y
+	modeFrame.Position = UDim2.fromOffset(x - offX, y - offY)
+	modeLink.Visible = false
+end
+
+function updateModeMenuText()
+	if not openFeature then return end
+	local f = openFeature
+	modeTitle.Text = "> " .. f.name
+	modeTitle.Text = "> " .. f.name .. "  [" .. formatBadge(f) .. "]"
+	for _, opt in ipairs(modeOptions) do
+		local b = modeBtns[opt.key]
+		if b then
+			local isSel = (opt.key == f.mode)
+			pcall(function() b.BackgroundColor3 = isSel and (appearance.accent or Color3.fromRGB(92,255,138)):Lerp(appearance.section or Color3.fromRGB(12,22,16), 0.62) or (appearance.input or Color3.fromRGB(16,30,22)) end)
+			b.TextColor3 = isSel and appearance.text or appearance.dim
+			local st = b:FindFirstChildOfClass("UIStroke")
+			if st then st.Color = isSel and appearance.accent or appearance.dim; st.Transparency = isSel and 0 or 0.45 end
+			setIfChanged(b, "Font", getUIFont(appearance.uiFont))
+		end
+	end
+	for qk, b in pairs(modeQuick) do
+		local isSel = (qk == "LMB" and f.key == Enum.UserInputType.MouseButton1)
+			or (qk == "RMB" and f.key == Enum.UserInputType.MouseButton2)
+			or (qk == "MMB" and f.key == Enum.UserInputType.MouseButton3)
+			or (qk == "Key" and bindingMode)
+		pcall(function() b.BackgroundColor3 = isSel and (appearance.accent or Color3.fromRGB(92,255,138)):Lerp(appearance.section or Color3.fromRGB(12,22,16), 0.65) or (appearance.input or Color3.fromRGB(16,30,22)) end)
+		b.TextColor3 = isSel and appearance.text or appearance.dim
+		setIfChanged(b, "Font", getUIFont(appearance.uiFont))
+	end
+	modeTitle.TextColor3 = appearance.text or Color3.fromRGB(220,255,228)
+	modeStatus.TextColor3 = appearance.dim or Color3.fromRGB(110,170,130)
+	modeFoot.TextColor3 = appearance.dim or Color3.fromRGB(110,170,130)
+	pcall(function() modeSep.BackgroundColor3 = appearance.dim or Color3.fromRGB(110,160,125) end)
+	pcall(function() modeLink.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+	modeStroke.Color = (UI_PRESETS[appearance.uiPreset] and UI_PRESETS[appearance.uiPreset].strokeTint) or appearance.accent
+	if bindingMode then modeStatus.Text = "press any key or LMB / RMB / MMB..." else modeStatus.Text = "" end
+end
+STATE.styleModeMenu = updateModeMenuText
+
+function refreshFeatureDisplay(f)
+	pcall(function()
+		if f.toggleObj then f.toggleObj:UpdateName(formatFeatureName(f)) end
+	end)
+	if f.frame then
+		local sw = f.frame:FindFirstChild("Toggle")
+		local head = sw and sw:FindFirstChild("TogglerHead")
+		if head then setIfChanged(head, "Position", UDim2.fromOffset(f.active and 18 or 9, 9)) end
+		local badge = f.frame:FindFirstChild("SoyHubBindBadge")
+		if badge then
+			badge.Text = formatBadge(f)
+			badge.TextColor3 = f.active and appearance.text or appearance.dim
+			local stroke = badge:FindFirstChildOfClass("UIStroke")
+			if stroke then
+				stroke.Color = f.active and appearance.accent or appearance.dim
+				stroke.Transparency = f.active and 0 or 0.45
+			end
+			pcall(function() badge.BackgroundColor3 = f.active and (appearance.accent or Color3.fromRGB(92,255,138)):Lerp(appearance.section or Color3.fromRGB(12,22,16), 0.75) or (appearance.input or Color3.fromRGB(16,30,22)) end)
+		end
+		local icon = f.frame:FindFirstChild("SoyHubFeatureIcon")
+		if icon then icon.ImageColor3 = f.active and appearance.accent or appearance.accent:Lerp(appearance.dim, 0.45) end
+		local nameObj = f.frame:FindFirstChild("ToggleName")
+		if nameObj and nameObj:IsA("TextLabel") then
+			nameObj.TextColor3 = f.active and appearance.text or appearance.text:Lerp(appearance.accent, 0.32)
+			fitTextSize(nameObj, 12, 9)
+		end
+	end
+	if openFeature == f then updateModeMenuText() end
+end
+
+function computeActive(f)
+	if activePanic then return false end
+	if f.mode == "Always" then return true end
+	if f.mode == "Press" then return (f.pressUntil or 0) > os.clock() end
+	if f.mode == "Hold" then
+		if f.key then
+			if f.key == Enum.UserInputType.MouseButton1 and STATE.syntheticMouse1 then return false end
+			if f.key.EnumType == Enum.KeyCode then
+				return UserInputService:IsKeyDown(f.key)
+			elseif f.key.EnumType == Enum.UserInputType then
+				return UserInputService:IsMouseButtonPressed(f.key)
+			end
+		end
+		return false
+	end
+	return f.state == true
+end
+
+function syncFeature(f)
+	local want = computeActive(f)
+	if want ~= f.active then
+		f.active = want
+		if f.cfg.apply then pcall(f.cfg.apply, want, f) end
+		refreshFeatureDisplay(f)
+	end
+end
+
+function closeModeMenu()
+	modeFrame.Visible = false
+	modeLink.Visible = false
+	if modeBaseConn then modeBaseConn:Disconnect(); modeBaseConn = nil end
+	if bindConn then bindConn:Disconnect(); bindConn = nil end
+	openFeature = nil
+	modeAnchor = nil
+	bindingMode = false
+	modeArmedAt = 0
+	modeStatus.Text = ""
+end
+registerCleanup(closeModeMenu)
+
+function openModeMenu(f, pos, rowFrame)
+	if not f then return end
+	modeClickPos = pos or UserInputService:GetMouseLocation()
+	openFeature = f
+	modeAnchor = rowFrame or f.frame
+	bindingMode = false
+	if bindConn then bindConn:Disconnect(); bindConn = nil end
+	modeStatus.Text = ""
+	modeFrame.Visible = true
+	modeOpenedAt = os.clock()
+	if modeBaseConn then modeBaseConn:Disconnect() end
+	local b = getBase()
+	if b then
+		modeBaseConn = b:GetPropertyChangedSignal("Position"):Connect(repositionMode)
+	end
+	repositionMode()
+	updateModeMenuText()
+end
+
+function startRebind(f)
+	if not f then return end
+	if not modeFrame.Visible then openModeMenu(f) end
+	bindingMode = true
+	openFeature = f
+	modeArmedAt = os.clock() + 0.18
+	modeStatus.Text = "press a key or mouse button now..."
+	if bindConn then bindConn:Disconnect() end
+	bindConn = UserInputService.InputBegan:Connect(function(input)
+		if not bindingMode then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement then return end
+		local isKey = input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown
+		local isMouse = input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.MouseButton2
+			or input.UserInputType == Enum.UserInputType.MouseButton3
+		if not isKey and not isMouse then return end
+		-- ignore the click that opened KEY/MOUSE binding mode
+		if isMouse and os.clock() < modeArmedAt then return end
+		if isKey and input.KeyCode == Enum.KeyCode.Escape then
+			-- Escape is reserved: never bind it, completely unbind this feature instead
+			f.key = nil
+			f.mode = "Toggle"
+			f.state = false
+			f.pressUntil = 0
+			pcall(function() if f.toggleObj then f.toggleObj:UpdateState(false) end end)
+			syncFeature(f)
+			bindingMode = false
+			if bindConn then bindConn:Disconnect(); bindConn = nil end
+			refreshFeatureDisplay(f)
+			updateModeMenuText()
+			modeStatus.Text = "escape cannot be bound - feature unbound"
+			return
+		end
+		f.key = isKey and input.KeyCode or input.UserInputType
+		bindingMode = false
+		if bindConn then bindConn:Disconnect(); bindConn = nil end
+		refreshFeatureDisplay(f)
+		updateModeMenuText()
+		modeStatus.Text = "bound to " .. keyLabel(f.key)
+	end)
+	updateModeMenuText()
+end
+
+function setFeatureMode(f, key)
+	if not f then return end
+	if key == "Key" then
+		startRebind(f)
+		return
+	end
+	if key == "LMB" or key == "RMB" or key == "MMB" then
+		f.key = (key == "LMB" and Enum.UserInputType.MouseButton1)
+			or (key == "RMB" and Enum.UserInputType.MouseButton2)
+			or Enum.UserInputType.MouseButton3
+		modeStatus.Text = "bound to " .. keyLabel(f.key)
+	else
+		f.mode = key
+		modeStatus.Text = "mode: " .. key
+		if key ~= "Toggle" then
+			f.state = false
+			pcall(function() if f.toggleObj then f.toggleObj:UpdateState(false) end end)
+		end
+	end
+	bindingMode = false
+	if bindConn then bindConn:Disconnect(); bindConn = nil end
+	refreshFeatureDisplay(f)
+	syncFeature(f)
+	if f.mode == "Always" then
+		pcall(function() if f.toggleObj then f.toggleObj:UpdateState(true) end end)
+		f.state = true
+	elseif f.mode == "Toggle" then
+		pcall(function() if f.toggleObj then f.toggleObj:UpdateState(f.state) end end)
+	end
+	updateModeMenuText()
+end
+
+for key, btn in pairs(modeBtns) do
+	btn.MouseButton1Click:Connect(function()
+		setFeatureMode(openFeature, key)
+	end)
+end
+for key, btn in pairs(modeQuick) do
+	btn.MouseButton1Click:Connect(function()
+		setFeatureMode(openFeature, key)
+	end)
+end
+
+modeUnbindBtn.MouseButton1Click:Connect(function()
+	local f = openFeature
+	if not f then return end
+	f.key = nil
+	f.mode = "Toggle"
+	f.held = false
+	f.state = false
+	f.pressUntil = 0
+	pcall(function() if f.toggleObj then f.toggleObj:UpdateState(false) end end)
+	bindingMode = false
+	if bindConn then bindConn:Disconnect(); bindConn = nil end
+	syncFeature(f)
+	refreshFeatureDisplay(f)
+	updateModeMenuText()
+	modeStatus.Text = "unbinded"
+end)
+
+modeDisableBtn.MouseButton1Click:Connect(function()
+	local f = openFeature
+	if not f then return end
+	f.state = false
+	f.held = false
+	f.pressUntil = 0
+	pcall(function() if f.toggleObj then f.toggleObj:UpdateState(false) end end)
+	bindingMode = false
+	if bindConn then bindConn:Disconnect(); bindConn = nil end
+	syncFeature(f)
+	refreshFeatureDisplay(f)
+	updateModeMenuText()
+	modeStatus.Text = "disabled"
+end)
+
+STATE.debugControllers = {
+	startRebind = startRebind,
+	openModeMenu = openModeMenu,
+	closeModeMenu = closeModeMenu,
+	setFeatureMode = setFeatureMode,
+	syncFeature = syncFeature,
+	computeActive = computeActive,
+	refreshFeatureDisplay = refreshFeatureDisplay,
+	keyLabel = keyLabel,
+}
+
+-- global bind handling: Toggle / Press / Hold for keyboard and LMB / RMB / MMB
+function matchesInput(f, input)
+	if not f.key or f.key == Enum.KeyCode.Escape then return false end
+	if f.key.EnumType == Enum.KeyCode then
+		return input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == f.key
+	end
+	return input.UserInputType == f.key
+end
+registerCleanup(UserInputService.InputBegan:Connect(function(input, gpe)
+	if activePanic then return end
+	-- Roblox GUI does not deliver MouseButton2 to GuiObject.InputBegan; hit-test badges/rows here
+	if input.UserInputType == Enum.UserInputType.MouseButton2 and not bindingMode then
+		local pos = input.Position
+		for _, f in ipairs(featureOrder) do
+			local fr = f.frame
+			if fr and fr.Visible and not f.noBind then
+				local ap, as = fr.AbsolutePosition, fr.AbsoluteSize
+				if pos.X >= ap.X and pos.X <= ap.X + as.X + 30 and pos.Y >= ap.Y and pos.Y <= ap.Y + as.Y then
+					openModeMenu(f, pos, fr)
+					return
+				end
+			end
+		end
+	end
+	if gpe or bindingMode then return end
+	local isKey = input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown
+	local isMouse = input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.MouseButton2
+		or input.UserInputType == Enum.UserInputType.MouseButton3
+	if not isKey and not isMouse then return end
+	if modeFrame.Visible and not bindingMode and not STATE.syntheticMouse1 and (os.clock() - modeOpenedAt) > 0.05 then
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.MouseButton2
+			or input.UserInputType == Enum.UserInputType.MouseButton3 then
+			local ap, as = modeFrame.AbsolutePosition, modeFrame.AbsoluteSize
+			local p = input.Position
+			local insidePopup = p.X >= ap.X and p.X <= ap.X + as.X and p.Y >= ap.Y and p.Y <= ap.Y + as.Y
+			if not insidePopup then STATE.closeModeMenu() end
+		end
+	end
+	if isMouse and (inMenuArea(input.Position) or STATE.syntheticMouse1) then return end
+	for _, f in ipairs(featureOrder) do
+		if matchesInput(f, input) then
+			if f.mode == "Toggle" then
+				f.state = not f.state
+				pcall(function() if f.toggleObj then f.toggleObj:UpdateState(f.state) end end)
+				syncFeature(f)
+			elseif f.mode == "Press" then
+				f.pressUntil = os.clock() + 0.18
+				syncFeature(f)
+			end
+		end
+	end
+end))
+
+-- close popup on outside click (right or left)
+-- (outside-click close handled in main input handler)
+
+function registerFeature(id, cfg)
+	if FEATURES[id] then return FEATURES[id] end
+	local section = cfg.section
+	if not section then return nil end
+	local noBind = cfg.noBind or noBindSections[section] == true
+	local f = {
+		id = id,
+		name = cfg.name,
+		noBind = noBind,
+		mode = cfg.mode or "Toggle",
+		key = cfg.key or nil,
+		state = cfg.default == true,
+		active = false,
+		cfg = cfg,
+		opts = cfg.opts or {},
+		toggleObj = nil,
+		frame = nil,
+	}
+	-- Maclib Section() returns a function table; get its underlying Frame via upvalue
+	local sectionFrame
+	pcall(function()
+		local v = debug.getupvalue(section.Toggle, 1)
+		if typeof(v) == "Instance" and v:IsA("GuiObject") then sectionFrame = v end
+	end)
+
+	local toggleObj = section:Toggle({
+		Name = formatFeatureName(f),
+		Default = f.state,
+		Callback = function(v)
+			f.state = v
+			if f.mode == "Toggle" then syncFeature(f) end
+		end,
+	}, id .. "_Feature")
+	f.toggleObj = toggleObj
+
+	-- find the Maclib toggle frame created for this feature
+	local frame
+	local searchRoot = sectionFrame or getBase()
+	if searchRoot then
+		local list = searchRoot:IsA("Frame") and searchRoot:GetChildren() or searchRoot:GetDescendants()
+		for _, d in ipairs(list) do
+			if d:IsA("Frame") and d.Name == "Toggle" then
+				local n = d:FindFirstChild("ToggleName")
+				if n and string.find(n.Text, f.name, 1, true) == 1 then frame = d end
+			end
+		end
+	end
+	f.frame = frame
+
+	if frame then
+		local nameObj = frame:FindFirstChild("ToggleName")
+		if nameObj and nameObj:IsA("TextLabel") then
+			nameObj.Position = UDim2.new(0, 24, 0.5, 0)
+			nameObj.Size = UDim2.new(1, -110, 0, 0)
+			nameObj.TextXAlignment = Enum.TextXAlignment.Left
+			nameObj.TextWrapped = false
+			pcall(function() nameObj.TextTruncate = Enum.TextTruncate.AtEnd end)
+		end
+
+		local icon = Instance.new("ImageLabel")
+		icon.Name = "SoyHubFeatureIcon"
+		icon.BackgroundTransparency = 1
+		icon.BorderSizePixel = 0
+		icon.AnchorPoint = Vector2.new(0, 0.5)
+		icon.Position = UDim2.new(0, 4, 0.5, 0)
+		icon.Size = UDim2.fromOffset(14, 14)
+		icon.ScaleType = Enum.ScaleType.Fit
+		icon.Image = cfg.icon or "rbxassetid://7734058803"
+		icon.ImageColor3 = (appearance.accent or Color3.fromRGB(92,255,138)):Lerp(appearance.dim or Color3.fromRGB(110,170,130), 0.45)
+		icon.ZIndex = 5
+		icon.Parent = frame
+
+		if not noBind then
+		local badge = Instance.new("TextButton")
+		badge.Name = "SoyHubBindBadge"
+		badge.AnchorPoint = Vector2.new(1, 0.5)
+		badge.Position = UDim2.new(1, -34, 0.5, 0)
+		badge.Size = UDim2.fromOffset(46, 17)
+		pcall(function() badge.BackgroundColor3 = appearance.input or Color3.fromRGB(16,30,22) end)
+		badge.BackgroundTransparency = 0
+		badge.BorderSizePixel = 0
+		badge.AutoButtonColor = false
+		badge.Font = getUIFont(appearance.uiFont)
+		badge.TextSize = 9
+		badge.Text = formatBadge(f)
+		badge.TextColor3 = appearance.dim or Color3.fromRGB(110,170,130)
+		badge.TextXAlignment = Enum.TextXAlignment.Center
+		badge.TextYAlignment = Enum.TextYAlignment.Center
+		badge.ZIndex = 6
+		badge.Parent = frame
+		local bStroke = Instance.new("UIStroke")
+		bStroke.Color = appearance.dim
+		bStroke.Thickness = 1
+		bStroke.Transparency = 0.45
+		bStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		bStroke.Parent = badge
+
+		registerCleanup(frame.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton2 then
+				openModeMenu(f, input.Position, frame)
+			end
+		end))
+		registerCleanup(badge.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton2 then
+				openModeMenu(f, input.Position, frame)
+			end
+		end))
+		registerCleanup(badge.MouseButton1Click:Connect(function()
+			openModeMenu(f, badge.AbsolutePosition, frame)
+		end))
+		end
+	end
+
+	FEATURES[id] = f
+	featureOrder[#featureOrder + 1] = f
+	return f
+end
+
+-- Single main feature loop (RenderStepped so overrides land after game physics)
+registerCleanup(RunService.RenderStepped:Connect(function(dt)
+	if activePanic then return end
+	STATE.silentFireActive = shouldSilentFire()
+	for _, f in ipairs(featureOrder) do
+		syncFeature(f)
+		if f.active and f.cfg.tick then
+			pcall(f.cfg.tick, dt, f)
+		end
+	end
+end))
+
+-- shared settings/options bag for feature modules
+OPTS = {
+	aimKey = Enum.KeyCode.E,
+	aimEnabled = false,
+	fovRadius = 120,
+	fovVisible = true,
+	aimBone = "Head",
+	smoothness = 0.35,
+	teamCheck = true,
+	visibilityCheck = true,
+	noRecoil = false,
+	noSpread = false,
+	wallbang = false,
+	hitboxExpand = 0,
+	killAura = false,
+	killAuraRadius = 18,
+	triggerDelay = 45,
+	triggerMode = "Hold",
+	triggerPart = "Any",
+	speedValue = 32,
+	cframeSpeed = false,
+	flySpeed = 55,
+	superSlideSpeed = 55,
+	jumpPower = 70,
+	clickTpKey = Enum.KeyCode.LeftControl,
+	espEnabled = false,
+	espBoxes = true,
+	espSkeleton = false,
+	espHealth = true,
+	espWeapon = true,
+	lootEsp = false,
+	chams = false,
+	chamsTint = "Auto",
+	tracers = false,
+	fullbright = false,
+	infiniteStamina = false,
+	antiRagdoll = false,
+	autoRob = false,
+	remoteLoot = false,
+	autoSell = false,
+	antiAfk = false,
+	streamerMode = false,
+	watermark = false,
+}
+
+STATE.featureOpts = OPTS
+
+-- ---------- shared feature helpers ----------
+local cam = Workspace.CurrentCamera
+function getCamera()
+	local c = Workspace.CurrentCamera
+	if c then cam = c end
+	return c
+end
+
+function getMouse()
+	return LocalPlayer and LocalPlayer:GetMouse()
+end
+
+function saveOriginal(obj, prop)
+	if not obj then return end
+	local key = tostring(obj:GetFullName()) .. "|" .. prop
+	if STATE.featureSaved[key] == nil then
+		local ok, val = pcall(function() return obj[prop] end)
+		if ok then STATE.featureSaved[key] = val end
+	end
+	return STATE.featureSaved[key]
+end
+
+function drawPool()
+	if not STATE.drawPool then STATE.drawPool = {} end
+	return STATE.drawPool
+end
+
+function getDraw(id, key, kind)
+	local pool = drawPool()
+	pool[id] = pool[id] or {}
+	if not pool[id][key] then
+		local ok, d = pcall(function() return Drawing.new(kind) end)
+		if ok and d then
+			pool[id][key] = d
+			table.insert(STATE.featureDrawings, d)
+		end
+	end
+	return pool[id][key]
+end
+
+function hideDrawGroup(id)
+	local pool = drawPool()[id]
+	if not pool then return end
+	for _, d in pairs(pool) do
+		pcall(function() d.Visible = false end)
+	end
+end
+
+function clearDrawGroup(id)
+	local pool = drawPool()[id]
+	if not pool then return end
+	for _, d in pairs(pool) do pcall(function() d:Remove() end) end
+	drawPool()[id] = nil
+end
+
+-- Global team check: one switch used by aim, ESP, troll, HVH, everything
+function isFriendly(plr)
+	if not plr or plr == LocalPlayer then return true end
+	if not OPTS.teamCheck then return false end
+	local function teamOf(p)
+		if not p then return nil end
+		local t = p:GetAttribute("Team")
+		if t ~= nil and t ~= "" then return t end
+		if p.Team then return p.Team.Name or tostring(p.Team) end
+		return nil
+	end
+	local mine = teamOf(LocalPlayer)
+	local theirs = teamOf(plr)
+	if mine == nil or theirs == nil then return false end
+	if theirs ~= mine then return false end
+	local hasEnemyTeam = false
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer then
+			local pt = teamOf(p)
+			if pt ~= nil and pt ~= mine then hasEnemyTeam = true break end
+		end
+	end
+	-- same team only counts as friendly when a real enemy team exists
+	if not hasEnemyTeam then return false end
+	return true
+end
+
+function getTargetChars(includeSelf)
+	local out = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer or includeSelf then
+			local c = plr.Character
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			local r = c and c:FindFirstChild("HumanoidRootPart")
+			if h and r and h.Health > 0 and not isFriendly(plr) then
+				table.insert(out, { player = plr, char = c, hum = h, root = r, head = c:FindFirstChild("Head") })
+			end
+		end
+	end
+	return out
+end
+
+function isTargetVisible(t, part)
+	local cam = getCamera()
+	if not cam or not part then return false end
+	local origin = cam.CFrame.Position
+	local dir = part.Position - origin
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+	local ignore = { cam }
+	local myChar = LocalPlayer and LocalPlayer.Character
+	if myChar then table.insert(ignore, myChar) end
+	if t and t.char then table.insert(ignore, t.char) end
+	params.FilterDescendantsInstances = ignore
+	local res = Workspace:Raycast(origin, dir, params)
+	return res == nil
+end
+
+function getAimPart(t, bone)
+	if bone == "Head" then return t.head or t.root end
+	if bone == "Torso" then return t.char:FindFirstChild("UpperTorso") or t.char:FindFirstChild("Torso") or t.root end
+	if bone == "HumanoidRootPart" then return t.root end
+	if bone == "Random" then
+		local parts = { t.head, t.root, t.char:FindFirstChild("UpperTorso") or t.char:FindFirstChild("Torso") }
+		local valid = {}
+		for _, p in ipairs(parts) do if p then table.insert(valid, p) end end
+		return valid[math.random(1, math.max(1, #valid))]
+	end
+	-- Closest Part: pick part nearest to camera
+	local cur = getCamera()
+	local best, bestD = nil, math.huge
+	for _, p in ipairs(t.char:GetDescendants()) do
+		if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
+			local d = cur and (p.Position - cur.CFrame.Position).Magnitude or 0
+			if d < bestD then bestD, best = d, p end
+		end
+	end
+	return best or t.root
+end
+
+function raycastVisible(origin, targetPos, ignore)
+	if OPTS.wallbang then return true end
+	local c = getCamera()
+	if not c then return false end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local list = {}
+	if getChar() then table.insert(list, getChar()) end
+	if ignore then
+		if typeof(ignore) == "table" then
+			for _, v in ipairs(ignore) do table.insert(list, v) end
+		else
+			table.insert(list, ignore)
+		end
+	end
+	params.FilterDescendantsInstances = list
+	local dir = targetPos - origin
+	local dist = dir.Magnitude
+	if dist < 0.01 then return true end
+	local hit = Workspace:Raycast(origin, dir, params)
+	if not hit then return true end
+	return (hit.Position - origin).Magnitude >= dist - 1.5
+end
+
+function nearestTarget(screenPos, maxDist)
+	local cur = getCamera()
+	if not cur then return nil end
+	local mousePos = screenPos or UserInputService:GetMouseLocation()
+	local best, bestScore = nil, math.huge
+	for _, t in ipairs(getTargetChars(false)) do
+		local part = getAimPart(t, OPTS.aimBone)
+		if part then
+			local vp, inFront = cur:WorldToViewportPoint(part.Position)
+			if inFront then
+				local dist = Vector2.new(vp.X - mousePos.X, vp.Y - mousePos.Y).Magnitude
+				if dist <= (maxDist or OPTS.fovRadius) and dist < bestScore then
+					if not OPTS.visibilityCheck or raycastVisible(cur.CFrame.Position, part.Position, t.char) then
+						bestScore = dist
+						best = { target = t, part = part, screenDist = dist, worldPos = part.Position }
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+
+-- =========================
+-- ROB RUNNER GAME INTEGRATION (discovered client systems)
+-- =========================
+local GAME_HOOKS = {}
+local gameRemotes = ReplicatedStorage:FindFirstChild("Remotes")
+GAME_HOOKS.actionRemote = gameRemotes and gameRemotes:FindFirstChild("Action")
+GAME_HOOKS.fireRemote = gameRemotes and gameRemotes:FindFirstChild("Fire")
+GAME_HOOKS.motionRemote = gameRemotes and gameRemotes:FindFirstChild("Motion")
+GAME_HOOKS.pushRemote = gameRemotes and gameRemotes:FindFirstChild("Push")
+GAME_HOOKS.gameConfig = require(ReplicatedStorage.Shared.Config.GameConfig)
+GAME_HOOKS.weaponConfigs = require(ReplicatedStorage.Shared.Config.Weapons)
+local okStore, clientStore = pcall(function() return require(LocalPlayer.PlayerScripts.Client.Store) end)
+GAME_HOOKS.clientStore = okStore and clientStore or nil
+GAME_HOOKS.movementController = LocalPlayer.PlayerScripts:FindFirstChild("Client")
+	and LocalPlayer.PlayerScripts.Client.Controllers:FindFirstChild("MovementController")
+
+function getMovementApi()
+	if not GAME_HOOKS.movementController then return nil end
+	local ok, api = pcall(function() return require(GAME_HOOKS.movementController) end)
+	return ok and api or nil
+end
+GAME_HOOKS.getMovementApi = getMovementApi
+
+function getEquippedWeaponId()
+	local c = getChar()
+	if not c then return nil end
+	local id = c:GetAttribute("Weapon")
+	if type(id) == "string" and id ~= "" and GAME_HOOKS.weaponConfigs.List and GAME_HOOKS.weaponConfigs.List[id] then return id end
+	return nil
+end
+GAME_HOOKS.getEquippedWeaponId = getEquippedWeaponId
+
+function getWeaponCfg()
+	local id = getEquippedWeaponId()
+	return id and GAME_HOOKS.weaponConfigs.List and GAME_HOOKS.weaponConfigs.List[id] or nil
+end
+GAME_HOOKS.getWeaponCfg = getWeaponCfg
+
+-- ROB RUNNER fire modes: every gun is Auto except Snipers (Bolt/Semi) and all Shotguns (Semi/Pump)
+function getWeaponFireInfo()
+	local w = getWeaponCfg()
+	if not w then return { mode = "Auto", class = "Unknown", semi = false, interval = 0.12 } end
+	local semi = (w.Mode ~= "Auto") or w.Class == "Shotgun" or w.Class == "Sniper"
+	local interval = 0.12
+	pcall(function()
+		if type(GAME_HOOKS.weaponConfigs.FireInterval) == "function" then
+			local v = GAME_HOOKS.weaponConfigs.FireInterval(w)
+			if type(v) == "number" and v > 0 then interval = v end
+		end
+	end)
+	if interval < 0.08 then interval = 0.08 end
+	return { mode = tostring(w.Mode or "Auto"), class = tostring(w.Class or ""), semi = semi, interval = interval }
+end
+GAME_HOOKS.getWeaponFireInfo = getWeaponFireInfo
+
+function getEquippedWeaponName(plr)
+	local c = plr and plr.Character
+	local id = c and c:GetAttribute("Weapon")
+	if type(id) ~= "string" or id == "" then return nil end
+	local w = GAME_HOOKS.weaponConfigs.List and GAME_HOOKS.weaponConfigs.List[id]
+	return (w and w.Name) or id
+end
+
+function netInvoke(name, ...)
+	if not GAME_HOOKS.actionRemote then return nil end
+	local args = { ... }
+	local ok, res = pcall(function() return GAME_HOOKS.actionRemote:InvokeServer(name, table.unpack(args, 1, #args)) end)
+	return ok and res or nil
+end
+GAME_HOOKS.netInvoke = netInvoke
+
+-- Discover actual POIs from MapData (Bank, 24/7 Mart, Aurum Jewelers, Casino, Fence, etc.)
+GAME_HOOKS.locations = {}
+local poisFolder = ReplicatedStorage:FindFirstChild("MapData") and ReplicatedStorage.MapData:FindFirstChild("Pois")
+if poisFolder then
+	local seen = {}
+	for _, poi in ipairs(poisFolder:GetChildren()) do
+		local name = poi:GetAttribute("Name")
+		local pos = poi:GetAttribute("Position")
+		if type(name) == "string" and typeof(pos) == "Vector3" and not seen[name] then
+			seen[name] = true
+			table.insert(GAME_HOOKS.locations, { Name = name, Pos = pos })
+		end
+	end
+end
+local cHQ = Workspace:FindFirstChild("Map", true)
+if cHQ then
+	local spawn = cHQ:FindFirstChild("CriminalsSpawn", true)
+	if spawn then table.insert(GAME_HOOKS.locations, { Name = "Criminals HQ", Pos = spawn.Position }) end
+	local pSpawn = cHQ:FindFirstChild("PoliceSpawn", true)
+	if pSpawn then table.insert(GAME_HOOKS.locations, { Name = "Police Spawn", Pos = pSpawn.Position }) end
+end
+if #GAME_HOOKS.locations == 0 then
+	GAME_HOOKS.locations = { { Name = "Spawn", Pos = Vector3.new(0, 10, 0) } }
+end
+
+-- Team check uses ROB RUNNER's Team attribute (Criminals / Police)
+function gameIsFriendly(plr)
+	if not plr or plr == LocalPlayer then return true end
+	if not OPTS.teamCheck then return false end
+	local myTeam = LocalPlayer:GetAttribute("Team") or (LocalPlayer.Team and LocalPlayer.Team.Name)
+	local theirTeam = plr:GetAttribute("Team") or (plr.Team and plr.Team.Name)
+	if myTeam and theirTeam and myTeam == theirTeam then return true end
+	if LocalPlayer.Team and plr.Team and LocalPlayer.Team == plr.Team then return true end
+	return false
+end
+GAME_HOOKS.isFriendly = isFriendly
+
+OPTS.gameIsFriendly = gameIsFriendly
+
+
+-- =========================
+-- =========================
+-- FEATURE UI + IMPLEMENTATIONS (organized two-column layout)
+-- =========================
+local lastAim = nil
+local currentAim = nil
+local hbeSaved = {}
+local lastAura = 0
+local lastTrigger = 0
+local triggerHeld = false
+local silentOldIndex = nil
+local silentMouse = nil
+local recoilLastPitch = nil
+local recoilLastShot = 0
+local flyBodyVel = nil
+local flyBodyGyro = nil
+local vehBodyVel = nil
+local vehBodyGyro = nil
+local afkLast = 0
+local espLast = 0
+local chamsLast = 0
+lootLast = 0
+local lastClickTp = 0
+local hitMarkerUntil = 0
+local antiAimPhase = 0
+local backtrackHistory = {}
+local savedSelfSizes = {}
+
+-- visual/ESP options
+OPTS.espBoxStyle = "Corner"
+OPTS.espNameStyle = "Clean"
+OPTS.espSkeletonStyle = "Full"
+OPTS.espThickness = 1
+OPTS.espMaxDist = 3000
+OPTS.espHealthBar = true
+OPTS.espDistance = false
+OPTS.espTracers = false
+OPTS.espHeadDot = true
+OPTS.espOffscreen = false
+OPTS.espBoxColor = Color3.fromRGB(92, 255, 138)
+OPTS.espNameColor = Color3.fromRGB(255, 255, 255)
+OPTS.espSkeletonColor = Color3.fromRGB(92, 255, 138)
+OPTS.espTracerColor = Color3.fromRGB(92, 255, 138)
+OPTS.espDistanceColor = Color3.fromRGB(190, 255, 210)
+OPTS.espHeadDotColor = Color3.fromRGB(92, 255, 138)
+OPTS.espBoxColorVisible = Color3.fromRGB(120, 255, 160)
+OPTS.espBoxColorHidden = Color3.fromRGB(255, 110, 110)
+OPTS.espNameColorVisible = Color3.fromRGB(255, 255, 255)
+OPTS.espNameColorHidden = Color3.fromRGB(255, 190, 190)
+OPTS.espSkeletonColorVisible = Color3.fromRGB(120, 255, 160)
+OPTS.espSkeletonColorHidden = Color3.fromRGB(255, 110, 110)
+OPTS.espTracerColorVisible = Color3.fromRGB(120, 255, 160)
+OPTS.espTracerColorHidden = Color3.fromRGB(255, 110, 110)
+OPTS.espDistanceColorVisible = Color3.fromRGB(190, 255, 210)
+OPTS.espDistanceColorHidden = Color3.fromRGB(255, 180, 180)
+OPTS.espHeadDotColorVisible = Color3.fromRGB(120, 255, 160)
+OPTS.espHeadDotColorHidden = Color3.fromRGB(255, 110, 110)
+OPTS.chamsFillVisible = Color3.fromRGB(80, 180, 255)
+OPTS.chamsFillHidden = Color3.fromRGB(255, 90, 90)
+OPTS.chamsOutlineVisible = Color3.fromRGB(255, 255, 255)
+OPTS.chamsOutlineHidden = Color3.fromRGB(255, 200, 120)
+OPTS.lootTextColor = Color3.fromRGB(120, 255, 120)
+OPTS.worldAccentColor = Color3.fromRGB(92, 255, 138)
+OPTS.chams = false
+OPTS.chamsStyle = "Galaxy"
+OPTS.chamsTransparency = 0.5
+OPTS.chamsSpeed = 1
+OPTS.lootEsp = false
+OPTS.customCrosshair = false
+OPTS.galaxyAura = false
+OPTS.vehicleFly = false
+OPTS.vehicleFlySpeed = 75
+OPTS.noClip = false
+OPTS.autoSprint = false
+OPTS.bunnyHop = false
+OPTS.antiAim = false
+OPTS.antiAimMode = "Jitter"
+OPTS.antiAimSpeed = 1
+OPTS.antiHit = false
+OPTS.antiSelection = false
+OPTS.fakeLag = false
+OPTS.magicBullet = false
+OPTS.bulletManipulator = false
+OPTS.backtrack = false
+OPTS.selfHitbox = false
+
+function makeSection(tabName, side)
+	return tabs[tabName]:Section({ Side = side })
+end
+function makeHeader(sec, text)
+	sec:Header({ Text = text })
+end
+function makeHint(sec, header, body)
+	sec:Paragraph({ Header = header, Body = body })
+end
+
+local function getTool()
+	local c = getChar()
+	if c then
+		for _, obj in ipairs(c:GetChildren()) do
+			if obj:IsA("Tool") then return obj end
+		end
+	end
+	local bp = LocalPlayer and LocalPlayer.Backpack
+	if bp then
+		for _, obj in ipairs(bp:GetChildren()) do
+			if obj:IsA("Tool") then return obj end
+		end
+	end
+	return nil
+end
+
+function getCurrentSeat()
+	local c = getChar()
+	if not c then return nil, nil end
+	for _, obj in ipairs(c:GetDescendants()) do
+		if obj:IsA("VehicleSeat") or obj:IsA("Seat") then
+			return obj, obj
+		end
+	end
+	return nil, nil
+end
+
+function attemptDamage(target, amount)
+	if GAME_HOOKS.damageRemote then
+		pcall(function() GAME_HOOKS.damageRemote:FireServer(target.hum, amount) end)
+	end
+	pcall(function() target.hum:TakeDamage(amount) end)
+end
+
+function getVisualPalette()
+	local style = appearance.visualStyle or "Cool"
+	local accent = appearance.accent or Color3.fromRGB(92, 255, 138)
+	local palette = {
+		Cool = { box = accent:Lerp(Color3.new(1,1,1), 0.3), dim = accent, text = Color3.new(1,1,1), hp = Color3.fromRGB(90, 255, 160), thickness = 1.5, outline = true },
+		Cartoony = { box = Color3.fromRGB(255, 210, 70), dim = Color3.fromRGB(255, 180, 50), text = Color3.new(1,1,1), hp = Color3.fromRGB(255, 110, 140), thickness = 2, outline = true },
+		Niche = { box = Color3.fromRGB(215, 230, 245), dim = Color3.fromRGB(150, 175, 200), text = Color3.new(1,1,1), hp = Color3.fromRGB(120, 220, 255), thickness = 1.5, outline = true },
+		Pixelated = { box = accent, dim = accent, text = Color3.new(1,1,1), hp = Color3.fromRGB(140, 255, 140), thickness = 2, outline = true },
+		Smooth = { box = accent:Lerp(Color3.new(1,1,1), 0.45), dim = accent, text = Color3.new(1,1,1), hp = accent:Lerp(Color3.new(1,1,1), 0.3), thickness = 1.5, outline = true },
+		Hacker = { box = Color3.fromRGB(70, 255, 120), dim = Color3.fromRGB(40, 200, 90), text = Color3.fromRGB(235, 255, 240), hp = Color3.fromRGB(50, 230, 100), thickness = 1.5, outline = true },
+	}
+	return palette[style] or palette.Cool
+end
+
+do
+-- =========================
+-- COMBAT / AIM TAB
+-- =========================
+local combatLeft = makeSection("CombatAim", "Left")
+local combatRight = makeSection("CombatAim", "Right")
+
+makeHeader(combatLeft, "aim & trigger")
+makeHint(combatLeft, "controls", "Right-click any badge for TOGGLE / ON PRESS / HOLD / ALWAYS + LMB / RMB / MMB binds.")
+
+registerFeature("Aimbot / Aimlock", {
+	name = "Aimbot", section = combatLeft, icon = ICON.aim,
+	mode = "Hold",
+	apply = function(on) if not on then currentAim = nil end end,
+	tick = function(dt, f)
+		local c = getCamera()
+		if not c then return end
+		local mp = UserInputService:GetMouseLocation()
+		local best = nearestTarget(mp, OPTS.fovRadius)
+		currentAim = best
+		if not best then return end
+		local vp = c:WorldToViewportPoint(best.part.Position)
+		local dx, dy = vp.X - mp.X, vp.Y - mp.Y
+		local strength = math.clamp(1 - OPTS.smoothness, 0.05, 1)
+		pcall(function() mousemoverel(dx * strength, dy * strength) end)
+	end,
+})
+
+registerFeature("Silent Aim", {
+	name = "Silent Aim", section = combatLeft, icon = ICON.silent,
+	mode = "Hold",
+	apply = function(on)
+		if on then
+			if not silentMouse then silentMouse = getMouse() end
+			if silentMouse and not silentOldIndex then
+				local orig, hookFn
+				hookFn = function(self, idx)
+					if idx == "Hit" and FEATURES["Silent Aim"] and FEATURES["Silent Aim"].active and currentAim then
+						if checkcaller() then return orig(self, idx) end
+						return CFrame.new(currentAim.part.Position)
+					end
+					return orig(self, idx)
+				end
+				local ok, res = pcall(function() return hookmetamethod(silentMouse, "__index", hookFn) end)
+				if ok then
+					orig = res
+					silentOldIndex = orig
+					registerCleanup(function()
+						if silentMouse and silentOldIndex then
+							pcall(function() hookmetamethod(silentMouse, "__index", silentOldIndex) end)
+						end
+						silentOldIndex = nil
+					end)
+				end
+			end
+		end
+	end,
+	tick = function(dt, f)
+		currentAim = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius)
+	end,
+})
+
+local function updateWeaponFire(wantHold, fire)
+	local now = os.clock()
+	if STATE.fireReleaseAt and now >= STATE.fireReleaseAt then
+		if triggerHeld then
+			pcall(STATE.mouse1releaseSafe)
+			triggerHeld = false
+		end
+		STATE.fireReleaseAt = nil
+	end
+	if not wantHold then
+		if triggerHeld then
+			pcall(STATE.mouse1releaseSafe)
+			triggerHeld = false
+		end
+		STATE.triggerSemiArmed = true
+		return
+	end
+	if fire.semi then
+		if not STATE.triggerSemiArmed then return end
+		if now - (STATE.triggerShotAt or 0) < fire.interval + 0.03 then return end
+		STATE.triggerSemiArmed = false
+		STATE.triggerShotAt = now
+		pcall(STATE.mouse1pressSafe)
+		triggerHeld = true
+		STATE.fireReleaseAt = now + 0.035
+	else
+		if not triggerHeld then
+			pcall(STATE.mouse1pressSafe)
+			triggerHeld = true
+		end
+	end
+end
+
+shouldSilentFire = function()
+	local silent = FEATURES["Silent Aim"]
+	local trig = FEATURES["Triggerbot"]
+	local auto = FEATURES["Auto Shoot"]
+	if not silent or not silent.active or not currentAim then return false end
+	return (trig and trig.active) or (auto and auto.active) or false
+end
+
+registerFeature("Triggerbot", {
+	name = "Triggerbot", section = combatLeft, icon = ICON.trigger,
+	mode = "Hold",
+	apply = function(on)
+		if not on then
+			if triggerHeld then
+				pcall(STATE.mouse1releaseSafe)
+				triggerHeld = false
+			end
+			STATE.triggerReleaseAt = nil
+			STATE.triggerSemiArmed = true
+		end
+	end,
+	tick = function(dt, f)
+		local c = getCamera()
+		if not c then return end
+		local fire = GAME_HOOKS.getWeaponFireInfo()
+		local now = os.clock() * 1000
+		local mp = UserInputService:GetMouseLocation()
+		local ray = c:ViewportPointToRay(mp.X, mp.Y)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		local char = getChar()
+		params.FilterDescendantsInstances = char and { char } or {}
+		local hit = Workspace:Raycast(ray.Origin, ray.Direction * 600, params)
+		local silentFiring = STATE.silentFireActive
+		if silentFiring then return end
+		if STATE.triggerReleaseAt and os.clock() >= STATE.triggerReleaseAt then
+			STATE.triggerReleaseAt = nil
+			updateWeaponFire(false, fire)
+		end
+		local onTarget = false
+		if hit and hit.Instance then
+			local model = hit.Instance:FindFirstAncestorOfClass("Model")
+			local hum = model and model:FindFirstChildOfClass("Humanoid")
+			local plr = model and Players:GetPlayerFromCharacter(model)
+			if plr and not isFriendly(plr) and hum and hum.Health > 0 then
+				if OPTS.triggerPart == "Any" or hit.Instance.Name == OPTS.triggerPart then
+					onTarget = true
+				end
+			end
+		end
+		if not onTarget then
+			updateWeaponFire(false, fire)
+			return
+		end
+		if now - lastTrigger < OPTS.triggerDelay then return end
+		lastTrigger = now
+		updateWeaponFire(true, fire)
+	end,
+})
+
+combatLeft:Slider({
+	Name = "Trigger Delay", Default = OPTS.triggerDelay, Minimum = 0, Maximum = 500,
+	DisplayMethod = "Round", Precision = 0, Suffix = " ms",
+	Callback = function(v) OPTS.triggerDelay = v end,
+}, "TriggerDelay")
+
+registerFeature("Auto Shoot", {
+	name = "Auto Shoot", section = combatLeft, icon = ICON.shoot,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local c = getCamera()
+		if not c then return end
+		local now = os.clock() * 1000
+		local fire = GAME_HOOKS.getWeaponFireInfo()
+		local delay = OPTS.autoShootDelay or 120
+		if fire.semi then delay = math.max(delay, fire.interval * 1000 + 40) end
+		if now - (OPTS.lastAutoShoot or 0) < delay then return end
+		local best = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius * 0.35)
+		if best and not STATE.silentFireActive then
+			OPTS.lastAutoShoot = now
+			pcall(STATE.mouse1clickSafe)
+		end
+	end,
+})
+
+-- Silent Aim + Triggerbot / Auto Shoot: when Silent Aim is held and a visible target
+-- is inside FOV, keep firing (full-auto hold, sniper/semi spam at fire interval).
+registerCleanup(RunService.RenderStepped:Connect(function()
+	if activePanic then return end
+	local want = shouldSilentFire()
+	STATE.silentFireActive = want
+	if not want then
+		if triggerHeld then updateWeaponFire(false, GAME_HOOKS.getWeaponFireInfo()) end
+		return
+	end
+	local fire = GAME_HOOKS.getWeaponFireInfo()
+	local nowMs = os.clock() * 1000
+	local gate = fire.semi and (fire.interval * 1000 + 40) or (OPTS.triggerDelay or 45)
+	if nowMs - (STATE.silentFireLast or 0) < gate then return end
+	STATE.silentFireLast = nowMs
+	updateWeaponFire(true, fire)
+end))
+
+combatLeft:Slider({
+	Name = "Shoot Delay", Default = 120, Minimum = 40, Maximum = 600,
+	DisplayMethod = "Round", Precision = 0, Suffix = " ms",
+	Callback = function(v) OPTS.autoShootDelay = v end,
+}, "AutoShootDelay")
+
+registerFeature("Auto Kill", {
+	name = "Auto Kill", section = combatLeft, icon = ICON.kill,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (OPTS.lastAutoKill or 0) < 0.5 then return end
+		local root = getRoot()
+		if not root then return end
+		local best, bestD = nil, math.huge
+		for _, t in ipairs(getTargetChars(false)) do
+			local d = (t.root.Position - root.Position).Magnitude
+			if d < bestD and d <= OPTS.killAuraRadius then best, bestD = t, d end
+		end
+		if best then
+			OPTS.lastAutoKill = now
+			attemptDamage(best, 25)
+		end
+	end,
+})
+
+registerFeature("Kill Aura / Reach", {
+	name = "Kill Aura", section = combatLeft, icon = ICON.hbe,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - lastAura < 0.25 then return end
+		lastAura = now
+		local root = getRoot()
+		if not root then return end
+		for _, t in ipairs(getTargetChars(false)) do
+			if (t.root.Position - root.Position).Magnitude <= OPTS.killAuraRadius then
+				attemptDamage(t, 12)
+			end
+		end
+	end,
+})
+
+combatLeft:Slider({
+	Name = "Aura Range", Default = OPTS.killAuraRadius, Minimum = 5, Maximum = 60,
+	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
+	Callback = function(v) OPTS.killAuraRadius = v end,
+}, "AuraRadius")
+
+registerFeature("Hitbox Expander (HBE)", {
+	name = "Hitbox Expand", section = combatLeft, icon = ICON.bone,
+	mode = "Toggle",
+	apply = function(on)
+		if not on then
+			for part, size in pairs(hbeSaved) do
+				pcall(function() if part.Parent then part.Size = size end end)
+			end
+			table.clear(hbeSaved)
+		end
+	end,
+	tick = function(dt, f)
+		if OPTS.hitboxExpand <= 0 then return end
+		local scale = 1 + OPTS.hitboxExpand / 100
+		for _, t in ipairs(getTargetChars(false)) do
+			for _, name in ipairs({ "HumanoidRootPart", "Head" }) do
+				local p = t.char:FindFirstChild(name)
+				if p and p:IsA("BasePart") then
+					if hbeSaved[p] == nil then hbeSaved[p] = p.Size end
+					pcall(function() p.Size = hbeSaved[p] * scale end)
+				end
+			end
+		end
+	end,
+})
+
+combatLeft:Slider({
+	Name = "Hitbox Size", Default = OPTS.hitboxExpand, Minimum = 0, Maximum = 300,
+	DisplayMethod = "Round", Precision = 0, Suffix = "%",
+	Callback = function(v) OPTS.hitboxExpand = v end,
+}, "HitboxSize")
+
+makeHeader(combatRight, "aiming & filters")
+
+registerFeature("FOV Circle", {
+	name = "FOV Circle", section = combatRight, icon = ICON.fov,
+	mode = "Toggle", default = OPTS.fovVisible,
+	apply = function(on) if not on then hideDrawGroup("FOV") end end,
+	tick = function(dt, f)
+		local circle = getDraw("FOV", "main", "Circle")
+		if not circle then return end
+		local mp = UserInputService:GetMouseLocation()
+		local pal = getVisualPalette()
+		circle.Position = Vector2.new(mp.X, mp.Y)
+		circle.Radius = OPTS.fovRadius
+		circle.Color = pal.box
+		circle.Thickness = 1
+		circle.Filled = false
+		circle.Transparency = 0.55
+		circle.Visible = true
+	end,
+})
+
+combatRight:Slider({
+	Name = "FOV Radius", Default = OPTS.fovRadius, Minimum = 30, Maximum = 400,
+	DisplayMethod = "Round", Precision = 0, Suffix = " px",
+	Callback = function(v) OPTS.fovRadius = v end,
+}, "FovRadius")
+
+combatRight:Dropdown({
+	Name = "Target Bone", Search = false, Multi = false, Required = true,
+	Options = { "Head", "Torso", "HumanoidRootPart", "Closest Part", "Random" }, Default = 1,
+	Callback = function(v) OPTS.aimBone = v end,
+}, "TargetBone")
+
+combatRight:Dropdown({
+	Name = "Hitbox Filter", Search = false, Multi = false, Required = true,
+	Options = { "Any", "Head", "UpperTorso", "HumanoidRootPart" }, Default = 1,
+	Callback = function(v) OPTS.triggerPart = v end,
+}, "TriggerHitboxFilter")
+
+combatRight:Slider({
+	Name = "Smoothness", Default = OPTS.smoothness, Minimum = 0, Maximum = 0.95,
+	DisplayMethod = "Value", Precision = 2,
+	Callback = function(v) OPTS.smoothness = v end,
+}, "AimSmoothness")
+
+combatRight:Toggle({
+	Name = "Only Visible (Aim + Silent)", Default = OPTS.visibilityCheck,
+	Callback = function(v) OPTS.visibilityCheck = v end,
+}, "AimVisibilityCheck")
+
+registerFeature("No Recoil & No Spread", {
+	name = "No Recoil", section = combatRight, icon = ICON.norecoil,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local c = getCamera()
+		if not c then return end
+		local look = c.CFrame.LookVector
+		local pitch = math.asin(math.clamp(look.Y, -1, 1))
+		local firing = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+		if firing then recoilLastShot = os.clock() end
+		if recoilLastPitch and firing and pitch - recoilLastPitch > 0.025 and os.clock() - recoilLastShot < 0.18 then
+			local pos = c.CFrame.Position
+			local yaw = math.atan2(-look.X, -look.Z)
+			local cp = math.cos(recoilLastPitch)
+			local fixedDir = Vector3.new(-math.sin(yaw) * cp, math.sin(recoilLastPitch), -math.cos(yaw) * cp)
+			pcall(function() c.CFrame = CFrame.lookAt(pos, pos + fixedDir * 100) end)
+		end
+		recoilLastPitch = pitch
+	end,
+})
+
+registerFeature("Wallbang / Penetration", {
+	name = "Wallbang", section = combatRight, icon = ICON.wall,
+	mode = "Toggle",
+	apply = function(on) OPTS.wallbang = on end,
+})
+
+end
+
+do
+-- =========================
+-- MOVEMENT TAB
+-- =========================
+local moveLeft = makeSection("Movement", "Left")
+local moveRight = makeSection("Movement", "Right")
+
+makeHeader(moveLeft, "speed & flight")
+makeHint(moveLeft, "hint", "Universal movement + ROB RUNNER speed overrides. Right-click toggles for mode / bind.")
+
+registerFeature("Speed Hack", {
+	name = "Speed Hack", section = moveLeft, icon = ICON.speed,
+	mode = "Toggle",
+	apply = function(on)
+		local h = getHumanoid()
+		if not h then return end
+		if on then
+			if STATE.featureSaved.WalkSpeed == nil then STATE.featureSaved.WalkSpeed = h.WalkSpeed end
+			pcall(function() h.WalkSpeed = OPTS.speedValue end)
+		else
+			pcall(function() h.WalkSpeed = STATE.featureSaved.WalkSpeed or 16 end)
+		end
+	end,
+	tick = function(dt, f)
+		local h = getHumanoid()
+		if h and h.WalkSpeed ~= OPTS.speedValue then
+			pcall(function() h.WalkSpeed = OPTS.speedValue end)
+		end
+	end,
+})
+
+moveLeft:Slider({
+	Name = "WalkSpeed", Default = OPTS.speedValue, Minimum = 16, Maximum = 120,
+	DisplayMethod = "Round", Precision = 0,
+	Callback = function(v) OPTS.speedValue = v end,
+}, "WalkSpeed")
+
+registerFeature("CFrame Speed", {
+	name = "CFrame Speed", section = moveLeft, icon = ICON.fast or ICON.speed,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local c, h, root = getChar(), getHumanoid(), getRoot()
+		if not c or not h or not root then return end
+		local dir = h.MoveDirection
+		if dir.Magnitude > 0.1 then
+			local extra = math.max(0, OPTS.speedValue - (STATE.featureSaved.WalkSpeed or 16))
+			pcall(function() root.CFrame = root.CFrame + dir.Unit * extra * dt * 0.65 end)
+		end
+	end,
+})
+
+registerFeature("Fly", {
+	name = "Fly", section = moveLeft, icon = ICON.fly,
+	mode = "Toggle",
+	apply = function(on)
+		local c, root = getChar(), getRoot()
+		if not c then return end
+		if on then
+			if root then
+				flyBodyGyro = Instance.new("BodyGyro")
+				flyBodyGyro.Name = "SoyHubFlyGyro"
+				flyBodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+				flyBodyGyro.P = 3000
+				flyBodyGyro.D = 200
+				flyBodyGyro.CFrame = root.CFrame
+				flyBodyGyro.Parent = root
+				flyBodyVel = Instance.new("BodyVelocity")
+				flyBodyVel.Name = "SoyHubFlyVel"
+				flyBodyVel.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+				flyBodyVel.Velocity = Vector3.zero
+				flyBodyVel.Parent = root
+				table.insert(STATE.featureDrawings, flyBodyGyro)
+				table.insert(STATE.featureDrawings, flyBodyVel)
+			end
+		else
+			if flyBodyVel then pcall(function() flyBodyVel:Destroy() end) flyBodyVel = nil end
+			if flyBodyGyro then pcall(function() flyBodyGyro:Destroy() end) flyBodyGyro = nil end
+		end
+	end,
+	tick = function(dt, f)
+		local c, root = getCamera(), getRoot()
+		if not c or not root then return end
+		if flyBodyGyro then flyBodyGyro.CFrame = c.CFrame end
+		local dir = Vector3.zero
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += c.CFrame.LookVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= c.CFrame.LookVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= c.CFrame.RightVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += c.CFrame.RightVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.new(0, 1, 0) end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir -= Vector3.new(0, 1, 0) end
+		if flyBodyVel then flyBodyVel.Velocity = dir.Magnitude > 0 and dir.Unit * OPTS.flySpeed or Vector3.zero end
+	end,
+})
+
+moveLeft:Slider({
+	Name = "Fly Speed", Default = OPTS.flySpeed, Minimum = 20, Maximum = 150,
+	DisplayMethod = "Round", Precision = 0,
+	Callback = function(v) OPTS.flySpeed = v end,
+}, "FlySpeed")
+
+registerFeature("Vehicle Fly", {
+	name = "Vehicle Fly", section = moveLeft, icon = ICON.vehicle,
+	mode = "Toggle",
+	apply = function(on)
+		if vehBodyVel then pcall(function() vehBodyVel:Destroy() end) vehBodyVel = nil end
+		if vehBodyGyro then pcall(function() vehBodyGyro:Destroy() end) vehBodyGyro = nil end
+		if not on then return end
+		local _, seat = getCurrentSeat()
+		if not seat then return end
+		vehBodyGyro = Instance.new("BodyGyro")
+		vehBodyGyro.Name = "SoyHubVehicleGyro"
+		vehBodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+		vehBodyGyro.P = 2500
+		vehBodyGyro.CFrame = seat.CFrame
+		vehBodyGyro.Parent = seat
+		vehBodyVel = Instance.new("BodyVelocity")
+		vehBodyVel.Name = "SoyHubVehicleVel"
+		vehBodyVel.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+		vehBodyVel.Velocity = Vector3.zero
+		vehBodyVel.Parent = seat
+		table.insert(STATE.featureDrawings, vehBodyGyro)
+		table.insert(STATE.featureDrawings, vehBodyVel)
+	end,
+	tick = function(dt, f)
+		local c, seat = getCamera(), select(2, getCurrentSeat())
+		if not seat then return end
+		if not vehBodyVel or vehBodyVel.Parent ~= seat then
+			f.cfg.apply(true, f)
+			_, seat = getCurrentSeat()
+		end
+		if not seat or not vehBodyVel then return end
+		vehBodyGyro.CFrame = c and c.CFrame or seat.CFrame
+		local dir = Vector3.zero
+		if c then
+			if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += c.CFrame.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= c.CFrame.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= c.CFrame.RightVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += c.CFrame.RightVector end
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.new(0, 1, 0) end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir -= Vector3.new(0, 1, 0) end
+		vehBodyVel.Velocity = dir.Magnitude > 0 and dir.Unit * OPTS.vehicleFlySpeed or Vector3.zero
+	end,
+})
+
+moveLeft:Slider({
+	Name = "Veh Fly Speed", Default = OPTS.vehicleFlySpeed, Minimum = 20, Maximum = 200,
+	DisplayMethod = "Round", Precision = 0,
+	Callback = function(v) OPTS.vehicleFlySpeed = v end,
+}, "VehicleFlySpeed")
+
+registerFeature("Super Slide", {
+	name = "Super Slide", section = moveLeft, icon = ICON.speed,
+	mode = "Toggle", noBind = true,
+	apply = function(on)
+		if not on then
+			local st = STATE.superSlide
+			if st and st.active then
+				local hum = getHumanoid()
+				if hum then
+					if st.baseHip then pcall(function() hum.HipHeight = st.baseHip end) end
+					if st.baseWalk then pcall(function() hum.WalkSpeed = st.baseWalk end) end
+				end
+				local char = getChar()
+				if char then pcall(function() char:SetAttribute("Sliding", false) end) end
+				pcall(function() if GAME_HOOKS.clientStore then GAME_HOOKS.clientStore.Set("Sliding", false) end end)
+			end
+			STATE.superSlide = nil
+		end
+	end,
+	tick = function(dt, f)
+		local shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+			or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+		local slideKey = UserInputService:IsKeyDown(Enum.KeyCode.C)
+			or UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+		if not shift or not slideKey then
+			if STATE.superSlide and STATE.superSlide.active then f.cfg.apply(false, f) end
+			return
+		end
+		local c, root, hum, char = getCamera(), getRoot(), getHumanoid(), getChar()
+		if not c or not root or not hum or not char then return end
+		local dir = Vector3.new(hum.MoveDirection.X, 0, hum.MoveDirection.Z)
+		if dir.Magnitude < 0.25 then
+			dir = Vector3.zero
+			if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += c.CFrame.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= c.CFrame.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= c.CFrame.RightVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += c.CFrame.RightVector end
+			dir = Vector3.new(dir.X, 0, dir.Z)
+		end
+		if dir.Magnitude < 0.1 then dir = Vector3.new(c.CFrame.LookVector.X, 0, c.CFrame.LookVector.Z) end
+		dir = dir.Unit
+		local st = STATE.superSlide
+		if not st then st = { active = false, lastFire = 0, baseHip = hum.HipHeight, baseWalk = hum.WalkSpeed }; STATE.superSlide = st end
+		local api = GAME_HOOKS.getMovementApi()
+		pcall(function() if api and api.Refill then api.Refill() end end)
+		if not st.active then
+			st.active = true
+			st.baseHip = hum.HipHeight
+			st.baseWalk = hum.WalkSpeed
+			local mv = GAME_HOOKS.gameConfig and GAME_HOOKS.gameConfig.Movement
+			pcall(function() hum.HipHeight = st.baseHip - (mv and mv.SlideHipDrop or 1.4) end)
+			pcall(function() if GAME_HOOKS.clientStore then GAME_HOOKS.clientStore.Set("Sliding", true) end end)
+			pcall(function() char:SetAttribute("Sliding", true) end)
+		end
+		local speed = OPTS.superSlideSpeed or 55
+		pcall(function()
+			hum.WalkSpeed = speed
+			hum:Move(dir, false)
+			local vel = root.AssemblyLinearVelocity
+			root.AssemblyLinearVelocity = dir * speed + Vector3.new(0, vel.Y, 0)
+		end)
+		local now = os.clock()
+		if now - st.lastFire > 0.4 then
+			st.lastFire = now
+			pcall(function() if GAME_HOOKS.motionRemote then GAME_HOOKS.motionRemote:FireServer("Slide") end end)
+		end
+	end,
+})
+
+moveLeft:Slider({
+	Name = "Slide Speed", Default = OPTS.superSlideSpeed, Minimum = 30, Maximum = 120,
+	DisplayMethod = "Round", Precision = 0,
+	Callback = function(v) OPTS.superSlideSpeed = v end,
+}, "SuperSlideSpeed")
+
+registerFeature("Infinite Stamina", {
+	name = "Inf. Stamina", section = moveLeft, icon = ICON.stamina,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local lp = LocalPlayer
+		if not lp then return end
+		for _, attr in ipairs({ "Stamina", "stamina", "Energy", "Sprint" }) do
+			local v = lp:GetAttribute(attr)
+			if type(v) == "number" and v < 100 then pcall(function() lp:SetAttribute(attr, 100) end) end
+		end
+		if GAME_HOOKS.staminaTarget then pcall(GAME_HOOKS.staminaTarget, true) end
+	end,
+})
+
+registerFeature("Auto Sprint", {
+	name = "Auto Sprint", section = moveLeft, icon = ICON.wind or ICON.speed,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local h = getHumanoid()
+		if not h or h.MoveDirection.Magnitude < 0.1 then return end
+		if h:GetState() ~= Enum.HumanoidStateType.Running then return end
+		pcall(function() h.WalkSpeed = math.max(h.WalkSpeed, OPTS.speedValue) end)
+	end,
+})
+
+registerFeature("Noclip", {
+	name = "Noclip", section = moveLeft, icon = ICON.ghost,
+	mode = "Toggle",
+	apply = function(on)
+		if not on then
+			for k, rec in pairs(STATE.featureSaved) do
+				if string.find(k, "|CanCollide$", 1, false) then
+					local obj = Workspace:FindFirstChild(string.sub(k, 1, #k - 11), true)
+					if obj then pcall(function() obj.CanCollide = rec end) end
+				end
+			end
+		end
+	end,
+	tick = function(dt, f)
+		local c = getChar()
+		if not c then return end
+		for _, p in ipairs(c:GetDescendants()) do
+			if p:IsA("BasePart") and p.CanCollide then
+				saveOriginal(p, "CanCollide")
+				pcall(function() p.CanCollide = false end)
+			end
+		end
+	end,
+})
+
+makeHeader(moveRight, "jumping & teleport")
+
+registerFeature("Infinite Jump", {
+	name = "Inf. Jump", section = moveRight, icon = ICON.jump,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local h = getHumanoid()
+		if h and h:GetState() == Enum.HumanoidStateType.Landed then
+			pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end)
+		end
+	end,
+})
+
+registerFeature("High Jump", {
+	name = "High Jump", section = moveRight, icon = ICON.jump,
+	mode = "Toggle",
+	apply = function(on)
+		local h = getHumanoid()
+		if not h then return end
+		if on then
+			if STATE.featureSaved.JumpPower == nil then STATE.featureSaved.JumpPower = h.JumpPower end
+			pcall(function() h.UseJumpPower = true; h.JumpPower = OPTS.jumpPower end)
+		else
+			pcall(function() h.JumpPower = STATE.featureSaved.JumpPower or 50 end)
+		end
+	end,
+	tick = function(dt, f)
+		local h = getHumanoid()
+		if h and h.JumpPower ~= OPTS.jumpPower then
+			pcall(function() h.JumpPower = OPTS.jumpPower end)
+		end
+	end,
+})
+
+moveRight:Slider({
+	Name = "Jump Power", Default = OPTS.jumpPower, Minimum = 50, Maximum = 200,
+	DisplayMethod = "Round", Precision = 0,
+	Callback = function(v) OPTS.jumpPower = v end,
+}, "JumpPower")
+
+registerFeature("Bunny Hop", {
+	name = "Bunny Hop", section = moveRight, icon = ICON.speed,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local h = getHumanoid()
+		if h and h:GetState() == Enum.HumanoidStateType.Landed and h.MoveDirection.Magnitude > 0.1 then
+			pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end)
+		end
+	end,
+})
+
+registerFeature("Click TP (Ctrl + Click)", {
+	name = "Click TP", section = moveRight, icon = ICON.tp,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - lastClickTp < 0.25 then return end
+		if not UserInputService:IsKeyDown(OPTS.clickTpKey) then return end
+		if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
+		local c, root = getCamera(), getRoot()
+		if not c or not root then return end
+		local mp = UserInputService:GetMouseLocation()
+		local ray = c:ViewportPointToRay(mp.X, mp.Y)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = getChar() and { getChar() } or {}
+		local hit = Workspace:Raycast(ray.Origin, ray.Direction * 500, params)
+		if hit then
+			lastClickTp = now
+			pcall(function() root.CFrame = CFrame.new(hit.Position + Vector3.new(0, 3, 0)) end)
+		end
+	end,
+})
+
+local playerNames = {}
+local function refreshPlayerNames()
+	playerNames = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer then table.insert(playerNames, p.Name) end
+	end
+	if #playerNames == 0 then playerNames = { "none" } end
+end
+refreshPlayerNames()
+moveRight:Dropdown({
+	Name = "TP Player", Search = true, Multi = false, Required = true,
+	Options = playerNames, Default = 1,
+	Callback = function(v) OPTS.tpTarget = v end,
+}, "TpPlayerSelect")
+registerCleanup(Players.PlayerAdded:Connect(refreshPlayerNames))
+registerCleanup(Players.PlayerRemoving:Connect(refreshPlayerNames))
+registerCleanup(UserInputService.InputBegan:Connect(function(input, gpe)
+	if gpe or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+	local selected = OPTS.tpTarget or playerNames[1]
+	local plr = Players:FindFirstChild(selected)
+	if not plr or not plr.Character then return end
+	local root, tRoot = getRoot(), plr.Character:FindFirstChild("HumanoidRootPart")
+	if not root or not tRoot then return end
+	if input.KeyCode == Enum.KeyCode.Z then
+		pcall(function() root.CFrame = tRoot.CFrame * CFrame.new(0, 0, -4) end)
+	elseif input.KeyCode == Enum.KeyCode.X then
+		pcall(function() root.CFrame = tRoot.CFrame + Vector3.new(0, 8, 0) end)
+	end
+end))
+moveRight:SubLabel({ Text = "Z = behind selected player | X = above" })
+
+registerFeature("Anti-Ragdoll / No Fall Damage", {
+	name = "Anti-Ragdoll", section = moveRight, icon = ICON.anti,
+	mode = "Toggle",
+	apply = function(on)
+		local h = getHumanoid()
+		if not h then return end
+		pcall(function()
+			h:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, not on)
+			h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, not on)
+			if on then h.PlatformStand = false end
+		end)
+	end,
+	tick = function(dt, f)
+		local h = getHumanoid()
+		if h and h.PlatformStand then pcall(function() h.PlatformStand = false end) end
+	end,
+})
+
+makeHeader(moveRight, "locations")
+do
+	function teleportTo(pos)
+		local root = getRoot()
+		if root then pcall(function() root.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0)) end) end
+	end
+	for _, loc in ipairs(GAME_HOOKS.locations) do
+		moveRight:Button({
+			Name = "TP: " .. loc.Name,
+			Callback = function() teleportTo(loc.Pos) end,
+		}, "Tp_" .. loc.Name:gsub("%W", "_"))
+	end
+end
+
+end
+
+do
+-- =========================
+-- VISUAL TAB (custom ESP, chams & unique visuals)
+-- =========================
+local visualLeft = makeSection("Visual", "Left")
+local visualRight = makeSection("Visual", "Right")
+noBindSections[visualLeft] = true
+noBindSections[visualRight] = true
+
+makeHeader(visualLeft, "player esp")
+makeHint(visualLeft, "visuals", "ESP + visible/hidden colors. Only Visible is in Combat/Aim and applies to aim + silent aim.")
+
+chamsHighlights = {}
+function clearEsp()
+	hideDrawGroup("ESP")
+	hideDrawGroup("LOOT")
+	hideDrawGroup("CROSS")
+	for _, h in pairs(chamsHighlights) do pcall(function() h:Destroy() end) end
+	table.clear(chamsHighlights)
+	for _, h in ipairs(STATE.featureDrawings) do
+		if typeof(h) == "Instance" and h:IsA("Highlight") then pcall(function() h:Destroy() end) end
+	end
+end
+
+local function setDraw(d, props)
+	if not d then return end
+	for k, v in pairs(props) do
+		pcall(function() d[k] = v end)
+	end
+	d.Visible = true
+end
+
+function updateEsp()
+	local now = os.clock()
+	if now - espLast < 0.004 then return end
+	espLast = now
+	local c = getCamera()
+	if not c then return end
+	local pal = getVisualPalette()
+	local font = getVisualFont(appearance.espFont)
+	local boxStyle = OPTS.espBoxStyle
+	local nameStyle = OPTS.espNameStyle
+	local skelStyle = OPTS.espSkeletonStyle
+	local boxCol = OPTS.espBoxColor or pal.box
+	local nameCol = OPTS.espNameColor or pal.text
+	local skelCol = OPTS.espSkeletonColor or pal.box
+	local tracerCol = OPTS.espTracerColor or pal.box
+	local distCol = OPTS.espDistanceColor or pal.dim
+	local headDotCol = OPTS.espHeadDotColor or pal.box
+	local used = {}
+	local idx = 0
+	local vpSize = c.ViewportSize
+
+	for _, t in ipairs(getTargetChars(false)) do
+		local root, head = t.root, t.head
+		if root and head then
+			local dist = (root.Position - c.CFrame.Position).Magnitude
+			if dist <= OPTS.espMaxDist then
+				local headP = head.Position + Vector3.new(0, 0.35, 0)
+				local feetP = root.Position - Vector3.new(0, 2.6, 0)
+				local topVp, inTop = c:WorldToViewportPoint(headP)
+				local botVp, inBot = c:WorldToViewportPoint(feetP)
+				if inTop and inBot and topVp.Z > 0 and botVp.Z > 0 then
+					idx += 1
+					local h = math.clamp(botVp.Y - topVp.Y, 26, 620)
+					local w = math.clamp(h * 0.44, 14, 280)
+					local cx = (topVp.X + botVp.X) * 0.5
+					local x0, x1 = cx - w * 0.5, cx + w * 0.5
+					local y0, y1 = topVp.Y, botVp.Y
+					local hpRatio = math.clamp(t.hum.Health / math.max(1, t.hum.MaxHealth), 0, 1)
+					local maxDist = math.max(1, (c.CFrame.Position - headP).Magnitude)
+					local hpCol = Color3.fromRGB(255, 80, 90):Lerp(Color3.fromRGB(90, 255, 150), hpRatio)
+					local visible = isTargetVisible(t, head or root)
+					local boxColNow = visible and (OPTS.espBoxColorVisible or boxCol) or (OPTS.espBoxColorHidden or boxCol)
+					local nameColNow = visible and (OPTS.espNameColorVisible or nameCol) or (OPTS.espNameColorHidden or nameCol)
+					local skelColNow = visible and (OPTS.espSkeletonColorVisible or skelCol) or (OPTS.espSkeletonColorHidden or skelCol)
+					local tracerColNow = visible and (OPTS.espTracerColorVisible or tracerCol) or (OPTS.espTracerColorHidden or tracerCol)
+					local distColNow = visible and (OPTS.espDistanceColorVisible or distCol) or (OPTS.espDistanceColorHidden or distCol)
+					local headDotColNow = visible and (OPTS.espHeadDotColorVisible or headDotCol) or (OPTS.espHeadDotColorHidden or headDotCol)
+
+					-- BOX STYLES (clean, never splotchy)
+					local key = "u" .. tostring(t.player.UserId) .. "_"
+					if boxStyle == "Corner" then
+						local g = math.clamp(math.min(w, h) * 0.22, 5, 16)
+						local segs = {
+							{ Vector2.new(x0, y0 + g), Vector2.new(x0, y0), Vector2.new(x0 + g, y0) },
+							{ Vector2.new(x1 - g, y0), Vector2.new(x1, y0), Vector2.new(x1, y0 + g) },
+							{ Vector2.new(x0, y1 - g), Vector2.new(x0, y1), Vector2.new(x0 + g, y1) },
+							{ Vector2.new(x1 - g, y1), Vector2.new(x1, y1), Vector2.new(x1, y1 - g) },
+						}
+						for si, pts in ipairs(segs) do
+							for pi = 1, 2 do
+								local k = key .. "c" .. si .. pi
+								setDraw(getDraw("ESP", k, "Line"), {
+									From = pts[pi], To = pts[pi + 1], Color = pal.box,
+									Thickness = pal.thickness, Transparency = 0,
+								})
+								used[k] = true
+							end
+						end
+					elseif boxStyle == "Full" or boxStyle == "Double" then
+						local k = key .. "box"
+						setDraw(getDraw("ESP", k, "Square"), {
+							Position = Vector2.new(x0, y0), Size = Vector2.new(w, h),
+							Color = pal.box, Thickness = pal.thickness, Filled = false, Transparency = 0,
+						})
+						used[k] = true
+						if boxStyle == "Double" then
+							local k2 = key .. "box2"
+							setDraw(getDraw("ESP", k2, "Square"), {
+								Position = Vector2.new(x0 + 2, y0 + 2), Size = Vector2.new(math.max(2, w - 4), math.max(2, h - 4)),
+								Color = boxColNow:Lerp(Color3.new(1, 1, 1), 0.35), Thickness = 1, Filled = false, Transparency = 0.15,
+							})
+							used[k2] = true
+						end
+					elseif boxStyle == "Minimal" then
+						for _, bar in ipairs({ { Vector2.new(x0, y0), Vector2.new(x1, y0) }, { Vector2.new(x0, y1), Vector2.new(x1, y1) } }) do
+							local k = key .. "m" .. tostring(bar[1].Y)
+							setDraw(getDraw("ESP", k, "Line"), {
+								From = bar[1], To = bar[2], Color = pal.box,
+								Thickness = pal.thickness, Transparency = 0,
+							})
+							used[k] = true
+						end
+					end
+
+					-- HEALTH BAR (outside box, clean gap)
+					if OPTS.espHealthBar then
+						local kTrack = key .. "hptrack"
+						local kFill = key .. "hpfill"
+						setDraw(getDraw("ESP", kTrack, "Square"), {
+							Position = Vector2.new(x0 - 8, y0), Size = Vector2.new(3, h),
+							Color = Color3.fromRGB(10, 12, 16), Filled = true, Thickness = 1, Transparency = 0.05,
+						})
+						setDraw(getDraw("ESP", kFill, "Square"), {
+							Position = Vector2.new(x0 - 8, y0 + h * (1 - hpRatio)), Size = Vector2.new(3, math.max(1, h * hpRatio)),
+							Color = hpCol, Filled = true, Thickness = 1, Transparency = 0,
+						})
+						used[kTrack] = true
+						used[kFill] = true
+					end
+
+					-- NAME STYLES
+					if nameStyle ~= "None" then
+						local k = key .. "name"
+						local label
+						if nameStyle == "Clean" then
+							label = t.player.Name .. "  " .. math.floor(t.hum.Health)
+						elseif nameStyle == "Tagged" then
+							local myTeam = LocalPlayer and LocalPlayer:GetAttribute("Team") or "P"
+							local tag = myTeam == "Criminals" and "CRM" or (myTeam == "Police" and "POL" or "ENEMY")
+							label = "[" .. tag .. "] " .. t.player.Name
+						elseif nameStyle == "Detailed" then
+							label = t.player.Name .. " | " .. math.floor(t.hum.Health) .. "hp | " .. math.floor(dist) .. "m"
+						else
+							label = t.player.Name
+						end
+						setDraw(getDraw("ESP", k, "Text"), {
+							Text = label, Position = Vector2.new(cx, y0 - 14),
+							Color = pal.text, Size = 12, Font = font, Outline = true, Center = true, Transparency = 0,
+						})
+						used[k] = true
+					end
+
+					-- EQUIPPED WEAPON (crisp accented tag above name)
+					if OPTS.espWeapon and nameStyle ~= "None" then
+						local wname = getEquippedWeaponName(t.player)
+						if wname then
+							local k = key .. "weapon"
+							setDraw(getDraw("ESP", k, "Text"), {
+								Text = "[" .. wname .. "]", Position = Vector2.new(cx, y0 - 27),
+								Color = appearance.accent or pal.box, Size = 9, Font = font,
+								Outline = true, Center = true, Transparency = 0,
+							})
+							used[k] = true
+						end
+					end
+
+					-- DISTANCE (below box)
+					if OPTS.espDistance and nameStyle ~= "Detailed" then
+						local k = key .. "dist"
+						setDraw(getDraw("ESP", k, "Text"), {
+							Text = math.floor(dist) .. "m", Position = Vector2.new(cx, y1 + 5),
+							Color = pal.dim or pal.box, Size = 9, Font = font, Outline = true, Center = true, Transparency = 0,
+						})
+						used[k] = true
+					end
+
+					-- HEAD DOT
+					if OPTS.espHeadDot then
+						local k = key .. "head"
+						setDraw(getDraw("ESP", k, "Circle"), {
+							Position = Vector2.new(topVp.X, topVp.Y), Radius = 2.5,
+							Color = pal.text, Thickness = 1.5, Filled = true, Transparency = 0,
+						})
+						used[k] = true
+					end
+
+					-- EXPANDED HITBOX VISUALISATION
+					if OPTS.hitboxExpand and OPTS.hitboxExpand > 0 then
+						local scale = 1 + OPTS.hitboxExpand / 100
+						local radius = math.clamp(0.65 * scale / maxDist * vpSize.Y * 0.9, 3, 42)
+						local kh = key .. "hitbox"
+						setDraw(getDraw("ESP", kh, "Circle"), {
+							Position = Vector2.new(topVp.X, topVp.Y),
+							Radius = radius,
+							Color = Color3.fromRGB(90, 255, 170),
+							Thickness = 1,
+							Filled = false,
+							Transparency = 0,
+						})
+						used[kh] = true
+						local kb = key .. "hitboxbody"
+						setDraw(getDraw("ESP", kb, "Square"), {
+							Position = Vector2.new(cx - w * scale * 0.35, y0 + h * 0.22),
+							Size = Vector2.new(w * scale * 0.7, h * 0.62),
+							Color = Color3.fromRGB(70, 220, 255),
+							Thickness = 1,
+							Filled = false,
+							Transparency = 0.2,
+						})
+						used[kb] = true
+					end
+
+					-- TRACERS
+					if OPTS.espTracers then
+						local k = key .. "tracer"
+						setDraw(getDraw("ESP", k, "Line"), {
+							From = Vector2.new(vpSize.X * 0.5, vpSize.Y), To = Vector2.new(cx, y1),
+							Color = pal.box:Lerp(Color3.fromRGB(255,255,255), 0.15),
+							Thickness = 1, Transparency = 0.4,
+						})
+						used[k] = true
+					end
+
+					-- SKELETON STYLES
+					if skelStyle ~= "None" then
+						local joints
+						local function jp(name)
+							local p = t.char:FindFirstChild(name)
+							if not p or not p:IsA("BasePart") then return nil end
+							local v, ok = c:WorldToViewportPoint(p.Position)
+							return ok and v.Z > 0 and Vector2.new(v.X, v.Y) or nil
+						end
+						if t.char:FindFirstChild("UpperTorso") then
+							joints = {
+								{ "Head", "Neck" }, { "Neck", "UpperTorso" }, { "UpperTorso", "LowerTorso" },
+								{ "UpperTorso", "LeftUpperArm" }, { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
+								{ "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
+								{ "LowerTorso", "LeftUpperLeg" }, { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
+								{ "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
+							}
+							-- R15 Neck is a Motor6D; use head position directly
+						else
+							joints = {
+								{ "Head", "Torso" }, { "Torso", "Left Arm" }, { "Torso", "Right Arm" },
+								{ "Torso", "Left Leg" }, { "Torso", "Right Leg" },
+							}
+						end
+						local limit = (skelStyle == "Spine") and 3 or #joints
+						local boneIdx = 0
+						for bi = 1, limit do
+							local aName, bName = joints[bi][1], joints[bi][2]
+							local pA = aName == "Neck" and Vector2.new(topVp.X, topVp.Y + 6) or jp(aName)
+							local pB = bName == "Neck" and Vector2.new(topVp.X, topVp.Y + 6) or jp(bName)
+							if pA and pB then
+								boneIdx += 1
+								local k = key .. "s" .. boneIdx
+								setDraw(getDraw("ESP", k, "Line"), {
+									From = pA, To = pB, Color = pal.box:Lerp(Color3.fromRGB(255,255,255), 0.25),
+									Thickness = 1.5, Transparency = 0.08,
+								})
+								used[k] = true
+							end
+						end
+					end
+				elseif OPTS.espOffscreen then
+					-- clean edge indicator for targets behind/off-screen
+					idx += 1
+					local k = key .. "off"
+					local dir = (root.Position - c.CFrame.Position)
+					local look = c.CFrame.LookVector
+					local right = c.CFrame.RightVector
+					local sx = dir:Dot(right)
+					local sy = -dir:Dot(c.CFrame.UpVector)
+					local ang = math.atan2(sy, sx)
+					local ex = math.clamp(vpSize.X * 0.5 + math.cos(ang) * (vpSize.X * 0.44), 24, vpSize.X - 24)
+					local ey = math.clamp(vpSize.Y * 0.5 + math.sin(ang) * (vpSize.Y * 0.44), 24, vpSize.Y - 24)
+					local arrow = dir:Dot(look) < 0 and "<" or ">"
+					setDraw(getDraw("ESP", k, "Text"), {
+						Text = arrow, Position = Vector2.new(ex, ey), Color = pal.box,
+						Size = 12, Font = font, Outline = true, Center = true, Transparency = 0.25,
+					})
+					used[k] = true
+				end
+			end
+		end
+	end
+
+	for key, d in pairs(drawPool()["ESP"] or {}) do
+		if not used[key] then pcall(function() d.Visible = false end) end
+	end
+end
+
+local chamsPalette = {
+	Solid = function(t, i)
+		return appearance.accent or Color3.fromRGB(92, 255, 138), Color3.fromRGB(235, 255, 240)
+	end,
+	Galaxy = function(t, i)
+		local p = t * 0.55 + i * 0.6
+		return Color3.fromHSV((0.72 + math.sin(p) * 0.10) % 1, 0.72, 0.48 + math.sin(p * 1.6) * 0.12),
+			Color3.fromHSV((0.52 + math.cos(p * 0.9) * 0.14) % 1, 0.85, 0.9)
+	end,
+	Rainbow = function(t, i)
+		return Color3.fromHSV((t * 0.25 + i * 0.14) % 1, 0.75, 0.55), Color3.fromHSV((t * 0.25 + i * 0.14 + 0.12) % 1, 0.9, 0.95)
+	end,
+	Neon = function(t, i)
+		return Color3.fromRGB(12, 18, 30), Color3.fromHSV((t * 0.18 + i * 0.08) % 1, 0.85, 1)
+	end,
+	Ghost = function(t, i)
+		return Color3.fromRGB(220, 232, 255), Color3.fromRGB(255, 255, 255)
+	end,
+	Fresnel = function(t, i)
+		return Color3.fromRGB(24, 30, 40), appearance.accent or Color3.fromRGB(120, 220, 255)
+	end,
+	["X-Ray"] = function(t, i)
+		return Color3.fromRGB(90, 255, 150), Color3.fromRGB(200, 255, 220)
+	end,
+	Health = function(t, i, ratio)
+		return Color3.fromRGB(255, 70, 90):Lerp(Color3.fromRGB(80, 255, 140), ratio or 1), Color3.fromRGB(235, 245, 255)
+	end,
+	Plasma = function(t, i)
+		return Color3.fromHSV((0.88 + math.sin(t * 0.8 + i) * 0.08) % 1, 0.9, 0.65), Color3.fromRGB(120, 230, 255)
+	end,
+	-- trippy / psychedelic chams
+	Psychedelic = function(t, i)
+		local p = t * 0.65 + i * 0.19
+		return Color3.fromHSV((t * 0.42 + i * 0.21) % 1, 0.92, 0.55 + math.sin(p * 2.2) * 0.2),
+			Color3.fromHSV((t * 0.42 + i * 0.21 + 0.45) % 1, 0.95, 1)
+	end,
+	Void = function(t, i)
+		local p = math.sin(t * 1.4 + i) * 0.06
+		return Color3.fromHSV((0.76 + p) % 1, 0.95, 0.22), Color3.fromHSV((0.86 + p) % 1, 1, 0.95)
+	end,
+	Aurora = function(t, i)
+		local p = t * 0.35 + i * 0.4
+		return Color3.fromHSV((0.42 + math.sin(p) * 0.22) % 1, 0.85, 0.55),
+			Color3.fromHSV((0.58 + math.cos(p) * 0.18) % 1, 0.9, 1)
+	end,
+	Glitch = function(t, i)
+		local step = math.floor(t * 14 + i * 3)
+		local h = ((step * 0.371 + i * 0.13) % 1)
+		return Color3.fromHSV(h, 0.95, 0.5), Color3.fromHSV((h + 0.5) % 1, 1, 1)
+	end,
+	Inferno = function(t, i)
+		local p = t * 1.1 + i * 0.5
+		return Color3.fromHSV((0.02 + math.sin(p) * 0.035) % 1, 1, 0.45 + math.sin(p * 2) * 0.2),
+			Color3.fromHSV((0.11 + math.cos(p) * 0.04) % 1, 1, 1)
+	end,
+	Matrix = function(t, i)
+		local p = (math.sin(t * 2 + i) + 1) * 0.5
+		return Color3.fromRGB(2, 12, 5), Color3.fromRGB(math.floor(20 + p * 60), 255, math.floor(60 + p * 90))
+	end,
+	Spectrum = function(t, i)
+		local h = (t * 0.35 + i * 0.1) % 1
+		return Color3.fromHSV(h, 0.85, 0.5), Color3.fromHSV((h + 0.08) % 1, 0.9, 1)
+	end,
+	Nebula = function(t, i)
+		local p = t * 0.3 + i * 0.55
+		local h = (0.72 + math.sin(p) * 0.14 + math.cos(p * 0.6) * 0.06) % 1
+		return Color3.fromHSV(h, 0.88, 0.42 + math.sin(p * 1.7) * 0.14),
+			Color3.fromHSV((0.52 + math.sin(p * 1.3) * 0.16) % 1, 0.92, 1)
+	end,
+}
+
+local chamsTintHues = {
+	Auto = nil, Emerald = 0.38, Cyan = 0.52, Violet = 0.75,
+	Magenta = 0.88, Crimson = 0.99, Amber = 0.11, Ice = 0.57,
+}
+
+function updateChams()
+	local now = os.clock()
+	if now - chamsLast < 0.045 then return end
+	chamsLast = now
+	local style = OPTS.chamsStyle or "Galaxy"
+	local fn = chamsPalette[style] or chamsPalette.Galaxy
+	local t = now * (OPTS.chamsSpeed or 1)
+	local seen = {}
+	for i, target in ipairs(getTargetChars(false)) do
+		seen[target.player.UserId] = true
+		local hl = chamsHighlights[target.player.UserId]
+		if OPTS.chams then
+			if not hl or hl.Parent ~= target.char then
+				if hl then pcall(function() hl:Destroy() end) end
+				hl = Instance.new("Highlight")
+				hl.Name = "SoyHubChams"
+				hl.Adornee = target.char
+				hl.FillTransparency = OPTS.chamsTransparency or 0.5
+				hl.OutlineTransparency = 0.05
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				hl.Parent = target.char
+				chamsHighlights[target.player.UserId] = hl
+				table.insert(STATE.featureDrawings, hl)
+			end
+			local ratio = math.clamp(target.hum.Health / math.max(1, target.hum.MaxHealth), 0, 1)
+			local fill, outline = fn(t, i, ratio)
+			local tintHue = chamsTintHues[OPTS.chamsTint or "Auto"]
+			if tintHue then
+				fill = fill:Lerp(Color3.fromHSV(tintHue, 0.9, 0.45), 0.7)
+				outline = outline:Lerp(Color3.fromHSV(tintHue, 0.95, 1), 0.7)
+			end
+			pcall(function()
+				hl.FillColor = fill
+				hl.OutlineColor = outline
+				hl.FillTransparency = OPTS.chamsTransparency or 0.5
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			end)
+		end
+	end
+	for uid, hl in pairs(chamsHighlights) do
+		if not seen[uid] or not OPTS.chams then
+			pcall(function() hl:Destroy() end)
+			chamsHighlights[uid] = nil
+		end
+	end
+end
+
+function updateCrosshair()
+	local used = {}
+	if OPTS.customCrosshair then
+		local mp = UserInputService:GetMouseLocation()
+		local pal = getVisualPalette()
+		local gap, len = 5, 7
+		local segs = {
+			{ Vector2.new(mp.X - gap - len, mp.Y), Vector2.new(mp.X - gap, mp.Y) },
+			{ Vector2.new(mp.X + gap, mp.Y), Vector2.new(mp.X + gap + len, mp.Y) },
+			{ Vector2.new(mp.X, mp.Y - gap - len), Vector2.new(mp.X, mp.Y - gap) },
+			{ Vector2.new(mp.X, mp.Y + gap), Vector2.new(mp.X, mp.Y + gap + len) },
+		}
+		for i, s in ipairs(segs) do
+			local k = "ch" .. i
+			setDraw(getDraw("CROSS", k, "Line"), { From = s[1], To = s[2], Color = pal.box, Thickness = pal.thickness, Transparency = 0.1 })
+			used[k] = true
+		end
+		local k = "chdot"
+		setDraw(getDraw("CROSS", k, "Circle"), { Position = Vector2.new(mp.X, mp.Y), Radius = 1, Color = pal.box, Filled = true, Transparency = 0.1 })
+		used[k] = true
+		if os.clock() < hitMarkerUntil then
+			local d = 6
+			local hits = {
+				{ Vector2.new(mp.X - d, mp.Y - d), Vector2.new(mp.X - 2, mp.Y - 2) },
+				{ Vector2.new(mp.X + d, mp.Y - d), Vector2.new(mp.X + 2, mp.Y - 2) },
+				{ Vector2.new(mp.X - d, mp.Y + d), Vector2.new(mp.X - 2, mp.Y + 2) },
+				{ Vector2.new(mp.X + d, mp.Y + d), Vector2.new(mp.X + 2, mp.Y + 2) },
+			}
+			for i, s in ipairs(hits) do
+				local hk = "hit" .. i
+				setDraw(getDraw("CROSS", hk, "Line"), { From = s[1], To = s[2], Color = Color3.fromRGB(255, 90, 110), Thickness = 2, Transparency = 0 })
+				used[hk] = true
+			end
+		end
+	end
+	for k, d in pairs(drawPool()["CROSS"] or {}) do
+		if not used[k] then pcall(function() d.Visible = false end) end
+	end
+end
+
+registerFeature("Player ESP", {
+	name = "Player ESP", section = visualLeft, icon = ICON.esp,
+	mode = "Toggle",
+	apply = function(on) clearEsp() end,
+	tick = function()
+		updateEsp()
+		updateChams()
+	end,
+})
+
+visualLeft:Dropdown({
+	Name = "Box Style", Search = false, Multi = false, Required = true,
+	Options = { "Corner", "Full", "Double", "Minimal", "None" }, Default = 1,
+	Callback = function(v) OPTS.espBoxStyle = v end,
+}, "EspBoxStyle")
+visualLeft:Dropdown({
+	Name = "Name Style", Search = false, Multi = false, Required = true,
+	Options = { "Clean", "Tagged", "Detailed", "Minimal", "None" }, Default = 1,
+	Callback = function(v) OPTS.espNameStyle = v end,
+}, "EspNameStyle")
+visualLeft:Dropdown({
+	Name = "Skeleton Style", Search = false, Multi = false, Required = true,
+	Options = { "Full", "Spine", "None" }, Default = 1,
+	Callback = function(v) OPTS.espSkeletonStyle = v end,
+}, "EspSkeletonStyle")
+visualLeft:Toggle({ Name = "Weapon", Default = OPTS.espWeapon, Callback = function(v) OPTS.espWeapon = v end }, "EspWeapon")
+visualLeft:Toggle({ Name = "Health Bar", Default = OPTS.espHealthBar, Callback = function(v) OPTS.espHealthBar = v end }, "EspHealthBar")
+visualLeft:Toggle({ Name = "Distance", Default = OPTS.espDistance, Callback = function(v) OPTS.espDistance = v end }, "EspDistance")
+visualLeft:Toggle({ Name = "Tracers", Default = OPTS.espTracers, Callback = function(v) OPTS.espTracers = v end }, "EspTracers")
+visualLeft:Toggle({ Name = "Head Dot", Default = OPTS.espHeadDot, Callback = function(v) OPTS.espHeadDot = v end }, "EspHeadDot")
+visualLeft:Toggle({ Name = "Off-Screen Arrows", Default = OPTS.espOffscreen, Callback = function(v) OPTS.espOffscreen = v end }, "EspOffscreen")
+-- ESP colors moved to Colors tab (paintbrush icon)
+
+visualLeft:Slider({
+	Name = "ESP Range", Default = OPTS.espMaxDist, Minimum = 100, Maximum = 5000,
+	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
+	Callback = function(v) OPTS.espMaxDist = v end,
+}, "EspMaxDist")
+
+registerFeature("Item & Loot ESP", {
+	name = "Loot ESP", section = visualLeft, icon = ICON.loot,
+	mode = "Toggle",
+	apply = function(on) if not on then hideDrawGroup("LOOT") end end,
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - lootLast < 0.25 then return end
+		lootLast = now
+		local c, root = getCamera(), getRoot()
+		if not c then return end
+		local pal = getVisualPalette()
+		local font = getVisualFont(appearance.espFont)
+		local idx, used = 0, {}
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj:IsA("ProximityPrompt") and obj.Parent and obj.Parent:IsA("BasePart") then
+				local d = root and (obj.Parent.Position - root.Position).Magnitude or 0
+				if d <= OPTS.espMaxDist then
+					local vp, inFront = c:WorldToViewportPoint(obj.Parent.Position)
+					if inFront and vp.Z > 0 then
+						idx += 1
+						if idx > 45 then break end
+						local k = "loot" .. idx
+						setDraw(getDraw("LOOT", k, "Text"), {
+							Text = "[" .. (obj.ObjectText ~= "" and obj.ObjectText or obj.ActionText or "LOOT") .. "] " .. math.floor(d) .. "m",
+							Position = Vector2.new(vp.X, vp.Y - 10), Color = Color3.fromRGB(255, 210, 90),
+							Size = 10, Font = font, Outline = pal.outline, Center = true, Transparency = 0.12,
+						})
+						used[k] = true
+					end
+				end
+			end
+		end
+		for k, d2 in pairs(drawPool()["LOOT"] or {}) do
+			if not used[k] then pcall(function() d2.Visible = false end) end
+		end
+	end,
+})
+
+registerFeature("Custom Crosshair & Hit Marker", {
+	name = "Crosshair", section = visualLeft, icon = ICON.aim,
+	mode = "Toggle",
+	apply = function(on)
+		if not on then hideDrawGroup("CROSS") end
+	end,
+	tick = updateCrosshair,
+})
+
+makeHeader(visualRight, "chams & styles")
+
+registerFeature("Chams", {
+	name = "Chams", section = visualRight, icon = ICON.chams,
+	mode = "Toggle",
+	apply = function(on) OPTS.chams = on; if not on then updateChams() end end,
+	tick = updateChams,
+})
+
+visualRight:Dropdown({
+	Name = "Chams Style", Search = false, Multi = false, Required = true,
+	Options = { "Solid", "Galaxy", "Nebula", "Psychedelic", "Void", "Aurora", "Glitch", "Inferno",
+		"Matrix", "Spectrum", "Rainbow", "Neon", "Ghost", "Fresnel", "X-Ray", "Plasma", "Health" }, Default = 1,
+	Callback = function(v) OPTS.chamsStyle = v end,
+}, "ChamsStyle")
+visualRight:Dropdown({
+	Name = "Chams Tint", Search = false, Multi = false, Required = true,
+	Options = { "Auto", "Emerald", "Cyan", "Violet", "Magenta", "Crimson", "Amber", "Ice" }, Default = 1,
+	Callback = function(v) OPTS.chamsTint = v end,
+}, "ChamsTint")
+visualRight:Slider({
+	Name = "Chams Alpha", Default = OPTS.chamsTransparency, Minimum = 0, Maximum = 0.95,
+	DisplayMethod = "Value", Precision = 2,
+	Callback = function(v) OPTS.chamsTransparency = v end,
+}, "ChamsTransparency")
+visualRight:Slider({
+	Name = "Chams Speed", Default = OPTS.chamsSpeed, Minimum = 0.1, Maximum = 3,
+	DisplayMethod = "Value", Precision = 1, Suffix = "x",
+	Callback = function(v) OPTS.chamsSpeed = v end,
+}, "ChamsSpeed")
+
+registerFeature("Fullbright & No Fog", {
+	name = "Fullbright", section = visualRight, icon = ICON.light,
+	mode = "Toggle",
+	apply = function(on)
+		if on then
+			for _, prop in ipairs({ "Ambient", "OutdoorAmbient", "Brightness", "ClockTime", "FogEnd", "FogStart", "GlobalShadows" }) do
+				saveOriginal(Lighting, prop)
+			end
+			pcall(function()
+				Lighting.Ambient = Color3.fromRGB(255, 255, 255)
+				Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
+				Lighting.Brightness = 3
+				Lighting.ClockTime = 14
+				Lighting.FogEnd = 100000
+				Lighting.FogStart = 0
+				Lighting.GlobalShadows = false
+			end)
+		else
+			pcall(function()
+				for _, prop in ipairs({ "Ambient", "OutdoorAmbient", "Brightness", "ClockTime", "FogEnd", "FogStart", "GlobalShadows" }) do
+					local key = tostring(Lighting:GetFullName()) .. "|" .. prop
+					if STATE.featureSaved[key] ~= nil then Lighting[prop] = STATE.featureSaved[key] end
+				end
+			end)
+		end
+	end,
+})
+
+visualRight:Button({
+	Name = "Menu Styles",
+	Callback = function() if STATE.selectTab then STATE.selectTab("Menu") end end,
+}, "VisOpenMenu")
+
+end
+
+do
+-- =========================
+-- TROLL TAB
+-- =========================
+local trollLeft = makeSection("Troll", "Left")
+local trollRight = makeSection("Troll", "Right")
+
+makeHeader(trollLeft, "target trolls")
+makeHint(trollLeft, "target", "Pick a player below. Local-only visual trolls always work; remote ones depend on the game server.")
+
+local trollNames = {}
+function refreshTrollNames()
+	trollNames = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer then table.insert(trollNames, p.Name) end
+	end
+	if #trollNames == 0 then trollNames = { "none" } end
+end
+refreshTrollNames()
+trollLeft:Dropdown({
+	Name = "Target", Search = true, Multi = false, Required = true,
+	Options = trollNames, Default = 1,
+	Callback = function(v) OPTS.trollTarget = v end,
+}, "TrollTarget")
+registerCleanup(Players.PlayerAdded:Connect(refreshTrollNames))
+registerCleanup(Players.PlayerRemoving:Connect(refreshTrollNames))
+function getTrollChar()
+	local p = Players:FindFirstChild(OPTS.trollTarget or trollNames[1])
+	return p and p.Character or nil
+end
+function getTrollRoot()
+	local c = getTrollChar()
+	return c and c:FindFirstChild("HumanoidRootPart") or nil
+end
+
+-- Extra toggleable "Kill All": brings headshot bullets to every valid enemy at once
+registerFeature("Kill All", {
+	name = "Kill All", section = trollLeft, icon = ICON.kill,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local now = os.clock()
+		local fire = GAME_HOOKS.getWeaponFireInfo()
+		local interval = math.max(0.08, math.min((fire and fire.interval) or 0.15, 0.20))
+		if now - (OPTS.lastKillAll or 0) < interval then return end
+		local c = getCamera()
+		if not c then return end
+		local origin = c.CFrame.Position
+		local hits = {}
+		local targets = {}
+		for _, t in ipairs(getTargetChars(false)) do
+			local head = getAimPart(t, "Head")
+			if head and t.hum and t.hum.Health > 0 then
+				local d = (head.Position - origin).Magnitude
+				if d <= 1500 then
+					local dir = head.Position - origin
+					if dir.Magnitude > 0.01 then
+						table.insert(hits, { Direction = dir.Unit, Hit = head, Position = head.Position })
+						table.insert(targets, t)
+					end
+				end
+			end
+		end
+		if #hits == 0 then return end
+		OPTS.lastKillAll = now
+		local weaponId = GAME_HOOKS.getEquippedWeaponId()
+		if weaponId and GAME_HOOKS.fireRemote then
+			pcall(function()
+				GAME_HOOKS.fireRemote:FireServer(weaponId, origin, hits,
+					{ Sliding = false, Airborne = false })
+			end)
+		else
+			for _, t in ipairs(targets) do attemptDamage(t, 45) end
+		end
+	end,
+})
+
+local trollSaved = {}
+local cageParts = {}
+local function clearCage()
+	for _, p in ipairs(cageParts) do pcall(function() p:Destroy() end) end
+	cageParts = {}
+end
+
+registerFeature("Fling Player", {
+	name = "Fling", section = trollLeft, icon = ICON.troll,
+	mode = "Hold",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (OPTS.lastFling or 0) < 0.35 then return end
+		local root = getTrollRoot()
+		if not root then return end
+		OPTS.lastFling = now
+		pcall(function()
+			root.Velocity = Vector3.new(math.random(-40, 40), 65, math.random(-40, 40))
+		end)
+	end,
+})
+
+registerFeature("Freeze Player", {
+	name = "Freeze", section = trollLeft, icon = ICON.lock,
+	mode = "Toggle",
+	apply = function(on)
+		if not on then
+			for obj, old in pairs(trollSaved) do
+				pcall(function() if obj.Parent then obj.Anchored = old end end)
+			end
+			table.clear(trollSaved)
+		end
+	end,
+	tick = function(dt, f)
+		local root = getTrollRoot()
+		if root and not trollSaved[root] then
+			trollSaved[root] = root.Anchored
+			pcall(function() root.Anchored = true end)
+		end
+	end,
+})
+
+registerFeature("Ragdoll Player", {
+	name = "Ragdoll", section = trollLeft, icon = ICON.kill,
+	mode = "Toggle",
+	apply = function(on)
+		local c = getTrollChar()
+		if c then pcall(function() c:SetAttribute("Ragdoll", on) end) end
+	end,
+	tick = function(dt, f)
+		local c = getTrollChar()
+		if c then pcall(function() c:SetAttribute("Ragdoll", true) end) end
+	end,
+})
+
+registerFeature("Bring to Me", {
+	name = "Bring to Me", section = trollLeft, icon = ICON.tp,
+	mode = "Hold",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (OPTS.lastBring or 0) < 0.35 then return end
+		local root, myRoot = getTrollRoot(), getRoot()
+		if not root or not myRoot then return end
+		OPTS.lastBring = now
+		pcall(function() root.CFrame = myRoot.CFrame * CFrame.new(0, 1, -4) end)
+	end,
+})
+
+registerFeature("Orbit Target", {
+	name = "Orbit Target", section = trollLeft, icon = ICON.fly,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local root, myRoot = getTrollRoot(), getRoot()
+		if not root or not myRoot then return end
+		antiAimPhase += dt * (OPTS.antiAimSpeed or 1) * 2
+		local pos = myRoot.Position + Vector3.new(math.cos(antiAimPhase) * 10, 2, math.sin(antiAimPhase) * 10)
+		pcall(function() root.CFrame = CFrame.new(pos) end)
+	end,
+})
+
+registerFeature("Trap / Cage", {
+	name = "Cage Trap", section = trollLeft, icon = ICON.wall,
+	mode = "Toggle",
+	apply = function(on)
+		if not on then clearCage() end
+	end,
+	tick = function(dt, f)
+		if #cageParts > 0 then return end
+		local root = getTrollRoot()
+		if not root then return end
+		local base = root.Position
+		local offsets = {
+			Vector3.new(5, 0, 0), Vector3.new(-5, 0, 0),
+			Vector3.new(0, 0, 5), Vector3.new(0, 0, -5),
+		}
+		for _, off in ipairs(offsets) do
+			local part = Instance.new("Part")
+			part.Name = "SoyHubCage"
+			part.Anchored = true
+			part.CanCollide = true
+			part.Transparency = 0.92
+			part.Size = off.X ~= 0 and Vector3.new(0.5, 10, 10) or Vector3.new(10, 10, 0.5)
+			part.CFrame = CFrame.new(base + off)
+			part.Parent = Workspace
+			table.insert(cageParts, part)
+			table.insert(STATE.featureDrawings, part)
+		end
+	end,
+})
+
+makeHeader(trollRight, "self / fun")
+
+registerFeature("Giant Mode", {
+	name = "Giant Mode", section = trollRight, icon = ICON.ghost,
+	mode = "Toggle",
+	apply = function(on)
+		local h = getHumanoid()
+		if not h then return end
+		if on then
+			if savedSelfSizes.H == nil then
+				savedSelfSizes = { H = h.HeightScale, W = h.WidthScale, D = h.DepthScale }
+			end
+			pcall(function()
+				h.HeightScale = OPTS.bodyScale
+				h.WidthScale = OPTS.bodyScale
+				h.DepthScale = OPTS.bodyScale
+			end)
+		else
+			pcall(function()
+				h.HeightScale = savedSelfSizes.H or 1
+				h.WidthScale = savedSelfSizes.W or 1
+				h.DepthScale = savedSelfSizes.D or 1
+			end)
+		end
+	end,
+	tick = function(dt, f)
+		local h = getHumanoid()
+		if h then
+			pcall(function()
+				h.HeightScale = OPTS.bodyScale
+				h.WidthScale = OPTS.bodyScale
+				h.DepthScale = OPTS.bodyScale
+			end)
+		end
+	end,
+})
+
+trollRight:Slider({
+	Name = "Body Scale", Default = 1.6, Minimum = 0.5, Maximum = 3.5,
+	DisplayMethod = "Value", Precision = 1, Suffix = "x",
+	Callback = function(v) OPTS.bodyScale = v end,
+}, "BodyScale")
+
+registerFeature("Invisible / Chameleon", {
+	name = "Invisible", section = trollRight, icon = ICON.eyeOff,
+	mode = "Toggle",
+	apply = function(on)
+		local c = getChar()
+		if not c then return end
+		for _, p in ipairs(c:GetDescendants()) do
+			if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
+				if not on then
+					local key = tostring(p:GetFullName()) .. "|Transparency"
+					if STATE.featureSaved[key] ~= nil then pcall(function() p.Transparency = STATE.featureSaved[key] end) end
+				else
+					saveOriginal(p, "Transparency")
+					pcall(function() p.Transparency = 1 end)
+				end
+			end
+		end
+	end,
+})
+
+registerFeature("Fake Death / Ragdoll", {
+	name = "Fake Death", section = trollRight, icon = ICON.skull,
+	mode = "Toggle",
+	apply = function(on)
+		local c, h = getChar(), getHumanoid()
+		pcall(function() if c then c:SetAttribute("Ragdoll", on) end end)
+		pcall(function() if h then h.PlatformStand = on end end)
+	end,
+})
+
+registerFeature("Reverse Controls", {
+	name = "Rev Controls", section = trollRight, icon = ICON.wind,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local h = getHumanoid()
+		if not h then return end
+		local dir = h.MoveDirection
+		if dir.Magnitude > 0.1 then
+			pcall(function() h.MoveDirection = -dir end)
+		end
+	end,
+})
+
+-- Spin Bot merged into Anti-Aim modes
+
+registerFeature("Fake [ADMIN] Tag", {
+	name = "Admin Tag", section = trollRight, icon = ICON.admin,
+	mode = "Toggle",
+	apply = function(on)
+		if trollBillboard then pcall(function() trollBillboard:Destroy() end) trollBillboard = nil end
+		if not on then return end
+		local head = getChar() and getChar():FindFirstChild("Head")
+		if not head then return end
+		local bg = Instance.new("BillboardGui")
+		bg.Name = "SoyHubAdminTag"
+		bg.Size = UDim2.fromOffset(140, 24)
+		bg.StudsOffset = Vector3.new(0, 2.5, 0)
+		bg.AlwaysOnTop = true
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.BackgroundTransparency = 1
+		lbl.Font = getUIFont(appearance.uiFont)
+		lbl.TextSize = 14
+		lbl.Text = "[ADMIN] " .. (LocalPlayer and LocalPlayer.Name or "you")
+		lbl.TextColor3 = Color3.fromRGB(255, 215, 80)
+		lbl.TextStrokeTransparency = 0.3
+		lbl.Parent = bg
+		bg.Parent = head
+		trollBillboard = bg
+		table.insert(STATE.featureDrawings, bg)
+	end,
+})
+
+end
+
+do
+-- =========================
+-- HVH TAB
+-- =========================
+local hvhLeft = makeSection("HVH", "Left")
+local hvhRight = makeSection("HVH", "Right")
+
+makeHeader(hvhLeft, "anti-aim / defense")
+makeHint(hvhLeft, "hvh", "Client-side defensive & angle manipulation. Visual spin/jitter uses your character rig, never the camera.")
+
+local aaBodyGyro = nil
+local function aaPitchAngle()
+	local m = OPTS.aaPitch or "None"
+	if m == "Down" then return math.rad(89) end
+	if m == "Up" then return math.rad(-89) end
+	if m == "Jitter" then return math.rad(math.random(-89, 89)) end
+	if m == "Random" then return math.rad(math.random(-45, 45)) end
+	if m == "Forward" then return math.rad(0) end
+	return 0
+end
+OPTS.aaShowLocal = true
+registerFeature("Anti-Aim", {
+	name = "Anti-Aim", section = hvhLeft, icon = ICON.anti,
+	mode = "Toggle",
+	apply = function(on)
+		if aaBodyGyro then pcall(function() aaBodyGyro:Destroy() end) aaBodyGyro = nil end
+		local hum = getHumanoid()
+		if hum then pcall(function() hum.AutoRotate = not (on and OPTS.aaShowLocal) end) end
+		if not on then return end
+		local root = getRoot()
+		if not root then return end
+		aaBodyGyro = Instance.new("BodyGyro")
+		aaBodyGyro.Name = "SoyHubAntiAim"
+		aaBodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+		aaBodyGyro.P = 3000
+		aaBodyGyro.D = 220
+		aaBodyGyro.Parent = root
+		table.insert(STATE.featureDrawings, aaBodyGyro)
+	end,
+	tick = function(dt, f)
+		local root = getRoot()
+		if not root then return end
+		if not aaBodyGyro or aaBodyGyro.Parent ~= root then f.cfg.apply(true, f) end
+		local hum = getHumanoid()
+		if hum then pcall(function() hum.AutoRotate = not OPTS.aaShowLocal end) end
+		antiAimPhase += dt * (OPTS.antiAimSpeed or 1) * 4
+		local mode = OPTS.antiAimMode
+		local yawAngle
+		local c = getCamera()
+		local look = c and c.CFrame.LookVector or Vector3.new(0, 0, -1)
+		local baseYaw = math.atan2(-look.X, -look.Z)
+		if mode == "Jitter" then
+			yawAngle = baseYaw + math.sin(antiAimPhase * 2.5) * 1.6 + (math.random(-1, 1) * 0.08)
+		elseif mode == "Spin" or mode == "Spinbot" then
+			yawAngle = antiAimPhase
+		elseif mode == "Spinbot (Slow)" then
+			yawAngle = antiAimPhase * 0.35
+		elseif mode == "Spinbot (Fast)" then
+			yawAngle = antiAimPhase * 1.8
+		elseif mode == "Reverse" or mode == "Backwards" then
+			yawAngle = baseYaw + math.pi
+		elseif mode == "Snap" then
+			yawAngle = baseYaw + ((math.floor(antiAimPhase * 1.5) % 2 == 0) and math.pi * 0.5 or -math.pi * 0.5)
+		elseif mode == "Left" then
+			yawAngle = baseYaw + math.rad(90)
+		elseif mode == "Right" then
+			yawAngle = baseYaw - math.rad(90)
+		elseif mode == "Static" then
+			yawAngle = baseYaw + math.rad(OPTS.aaYawOffset or 0)
+		else
+			yawAngle = baseYaw + math.pi * 0.5
+		end
+		local pitch = aaPitchAngle()
+		if aaBodyGyro then
+			pcall(function() aaBodyGyro.CFrame = CFrame.new(root.Position) * CFrame.Angles(pitch, yawAngle, 0) end)
+		end
+	end,
+})
+
+hvhLeft:Dropdown({
+	Name = "AA Mode", Search = false, Multi = false, Required = true,
+	Options = { "Jitter", "Spin", "Spinbot (Slow)", "Spinbot (Fast)", "Reverse", "Snap", "Left", "Right", "Static" }, Default = 4,
+	Callback = function(v) OPTS.antiAimMode = v end,
+}, "AntiAimMode")
+hvhLeft:Dropdown({
+	Name = "Pitch", Search = false, Multi = false, Required = true,
+	Options = { "None", "Down", "Up", "Jitter", "Random", "Forward" }, Default = 1,
+	Callback = function(v) OPTS.aaPitch = v end,
+}, "AAPitch")
+hvhLeft:Slider({
+	Name = "Yaw Offset", Default = 0, Minimum = -180, Maximum = 180,
+	DisplayMethod = "Round", Precision = 0, Suffix = " deg",
+	Callback = function(v) OPTS.aaYawOffset = v end,
+}, "AAYawOffset")
+hvhLeft:Slider({
+	Name = "AA Speed / Spin Speed", Default = 1, Minimum = 0.2, Maximum = 8,
+	DisplayMethod = "Value", Precision = 1, Suffix = "x",
+	Callback = function(v) OPTS.antiAimSpeed = v end,
+}, "AntiAimSpeed")
+hvhLeft:Toggle({ Name = "Show Anti-Aim (Local)", Default = true, Callback = function(v)
+	OPTS.aaShowLocal = v
+	local hum = getHumanoid()
+	local on = FEATURES["Anti-Aim"] and FEATURES["Anti-Aim"].active
+	if hum then pcall(function() hum.AutoRotate = not (on and v) end) end
+end }, "AAShowLocal")
+
+registerFeature("Anti-Hit / Anti-Backtrack", {
+	name = "Anti-Hit", section = hvhLeft, icon = ICON.shieldOff,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local c, h = getChar(), getHumanoid()
+		if c then pcall(function() c:SetAttribute("Ragdoll", false) end) end
+		if h and h.PlatformStand then pcall(function() h.PlatformStand = false end) end
+	end,
+})
+
+registerFeature("Anti-Selection", {
+	name = "Anti-Select", section = hvhLeft, icon = ICON.novis,
+	mode = "Toggle",
+	apply = function(on)
+		if LocalPlayer then
+			pcall(function() LocalPlayer:SetAttribute("Selected", not on) end)
+		end
+	end,
+})
+
+registerFeature("Fake Lag / Desync", {
+	name = "Fake Lag", section = hvhLeft, icon = ICON.ghost,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local root = getRoot()
+		if not root then return end
+		OPTS.desyncOffset = OPTS.desyncOffset or 0
+		OPTS.desyncOffset = OPTS.desyncOffset + dt * 8
+		if math.floor(OPTS.desyncOffset) % 2 == 0 then
+			local dir = Vector3.new(math.sin(OPTS.desyncOffset), 0, math.cos(OPTS.desyncOffset)) * 0.4
+			pcall(function() root.CFrame = root.CFrame + dir end)
+		end
+	end,
+})
+
+registerFeature("Anti-Fling / No Velocity", {
+	name = "Anti-Fling", section = hvhLeft, icon = ICON.norecoil,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local root = getRoot()
+		if not root then return end
+		if root.Velocity.Magnitude > 60 then
+			pcall(function() root.Velocity = Vector3.zero end)
+		end
+	end,
+})
+
+makeHeader(hvhRight, "bullet manipulation")
+
+registerFeature("Magic Bullet", {
+	name = "Magic Bullet", section = hvhRight, icon = ICON.magic,
+	mode = "Toggle",
+	apply = function(on) OPTS.magicBullet = on end,
+})
+
+registerFeature("Bullet Manipulator", {
+	name = "Bullet Manip", section = hvhRight, icon = ICON.silent,
+	mode = "Toggle",
+	apply = function(on) OPTS.bulletManipulator = on end,
+})
+
+hvhRight:Dropdown({
+	Name = "Magic Hitpart", Search = false, Multi = false, Required = true,
+	Options = { "Head", "HumanoidRootPart", "UpperTorso", "Closest Part" }, Default = 1,
+	Callback = function(v) OPTS.magicPart = v end,
+}, "MagicPart")
+
+registerFeature("Backtrack", {
+	name = "Backtrack", section = hvhRight, icon = ICON.wall,
+	mode = "Toggle",
+	apply = function(on) OPTS.backtrack = on; if not on then table.clear(backtrackHistory) end end,
+	tick = function(dt, f)
+		if not OPTS.backtrack then return end
+		for _, t in ipairs(getTargetChars(false)) do
+			local list = backtrackHistory[t.player.UserId] or {}
+			table.insert(list, { pos = t.root.Position, part = t.head or t.root, t = os.clock() })
+			while #list > 0 and os.clock() - list[1].t > 0.35 do table.remove(list, 1) end
+			backtrackHistory[t.player.UserId] = list
+		end
+	end,
+})
+
+registerFeature("Self Hitbox Minimize", {
+	name = "Self Hitbox", section = hvhRight, icon = ICON.hbe,
+	mode = "Toggle",
+	apply = function(on)
+		local c = getChar()
+		if not c then return end
+		if on then
+			for _, name in ipairs({ "Head", "HumanoidRootPart" }) do
+				local p = c:FindFirstChild(name)
+				if p and p:IsA("BasePart") then
+					saveOriginal(p, "Size")
+					pcall(function() p.Size = STATE.featureSaved[tostring(p:GetFullName()) .. "|Size"] * 0.45 end)
+				end
+			end
+		else
+			for _, name in ipairs({ "Head", "HumanoidRootPart" }) do
+				local p = c:FindFirstChild(name)
+				if p and p:IsA("BasePart") then
+					local key = tostring(p:GetFullName()) .. "|Size"
+					if STATE.featureSaved[key] then pcall(function() p.Size = STATE.featureSaved[key] end) end
+				end
+			end
+		end
+	end,
+})
+
+registerFeature("Anti-Aim Angle Visual", {
+	name = "AA Visual", section = hvhRight, icon = ICON.fov,
+	mode = "Toggle",
+	apply = function(on) if not on then hideDrawGroup("AA") end end,
+	tick = function(dt, f)
+		local root, c = getRoot(), getCamera()
+		if not root or not c then return end
+		local k = "yaw"
+		local pos = c:WorldToViewportPoint(root.Position)
+		local dir = Vector2.new(math.sin(antiAimPhase), -math.cos(antiAimPhase)) * 45
+		setDraw(getDraw("AA", k, "Line"), {
+			From = Vector2.new(pos.X, pos.Y), To = Vector2.new(pos.X + dir.X, pos.Y + dir.Y),
+			Color = appearance.accent, Thickness = 1, Transparency = 0.3,
+		})
+	end,
+})
+
+end
+
+do
+-- =========================
+-- MISC TAB
+-- =========================
+local miscLeft = makeSection("Misc", "Left")
+local miscRight = makeSection("Misc", "Right")
+
+makeHeader(miscLeft, "automation")
+makeHint(miscLeft, "utility", "Universal automation + game-specific ROB RUNNER remotes. Right-click toggles for mode / bind.")
+
+registerFeature("Instant Interact", {
+	name = "Fast Interact", section = miscLeft, icon = ICON.interact,
+	mode = "Always",
+	apply = function(on)
+		if on then
+			for _, p in ipairs(Workspace:GetDescendants()) do
+				if p:IsA("ProximityPrompt") then
+					saveOriginal(p, "HoldDuration")
+					pcall(function() p.HoldDuration = 0 end)
+				end
+			end
+		else
+			for _, p in ipairs(Workspace:GetDescendants()) do
+				if p:IsA("ProximityPrompt") then
+					local key = tostring(p:GetFullName()) .. "|HoldDuration"
+					if STATE.featureSaved[key] ~= nil then pcall(function() p.HoldDuration = STATE.featureSaved[key] end) end
+				end
+			end
+		end
+	end,
+	tick = function(dt, f)
+		for _, p in ipairs(Workspace:GetDescendants()) do
+			if p:IsA("ProximityPrompt") and p.HoldDuration > 0 then
+				saveOriginal(p, "HoldDuration")
+				pcall(function() p.HoldDuration = 0 end)
+			end
+		end
+	end,
+})
+
+registerFeature("Auto-Rob / Auto-Drill", {
+	name = "Auto-Rob", section = miscLeft, icon = ICON.auto,
+	mode = "Always",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (OPTS.lastAutoRob or 0) < 0.25 then return end
+		OPTS.lastAutoRob = now
+		local root = getRoot()
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj:IsA("ProximityPrompt") and obj.Enabled then
+				local txt = string.lower((obj.ActionText or "") .. " " .. (obj.ObjectText or "") .. " " .. (obj.Name or ""))
+				if string.find(txt, "drill") or string.find(txt, "rob") or string.find(txt, "open") or string.find(txt, "loot") or string.find(txt, "steal") or string.find(txt, "grab") then
+					local p = obj.Parent
+					local d = (p and p:IsA("BasePart") and root) and (p.Position - root.Position).Magnitude or 999
+					if d <= (obj.MaxActivationDistance + 8) then
+						pcall(function() fireproximityprompt(obj, 0) end)
+					end
+				end
+			end
+		end
+	end,
+})
+
+registerFeature("Remote Loot / Vacuum", {
+	name = "Loot Vacuum", section = miscLeft, icon = ICON.loot,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (OPTS.lastVacuum or 0) < 0.5 then return end
+		OPTS.lastVacuum = now
+		local root = getRoot()
+		if not root then return end
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj:IsA("BasePart") and (obj.Name:lower():find("cash") or obj.Name:lower():find("money")) then
+				if (obj.Position - root.Position).Magnitude < 35 then
+					pcall(function() obj.CFrame = CFrame.new(root.Position) end)
+				end
+			end
+		end
+	end,
+})
+
+registerFeature("Auto-Sell / Remote Fence", {
+	name = "Auto-Sell", section = miscLeft, icon = ICON.money,
+	mode = "Always",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (OPTS.lastSell or 0) < 1.0 then return end
+		OPTS.lastSell = now
+		if GAME_HOOKS.actionRemote then pcall(function() GAME_HOOKS.netInvoke("Fence.SellRemote") end) end
+		local root = getRoot()
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj:IsA("ProximityPrompt") and obj.Enabled then
+				local txt = string.lower((obj.ActionText or "") .. " " .. (obj.ObjectText or "") .. " " .. (obj.Name or ""))
+				if string.find(txt, "sell") or string.find(txt, "fence") then
+					local p = obj.Parent
+					local d = (p and p:IsA("BasePart") and root) and (p.Position - root.Position).Magnitude or 999
+					if d <= (obj.MaxActivationDistance + 10) then
+						pcall(function() fireproximityprompt(obj, 0) end)
+					end
+				end
+			end
+		end
+	end,
+})
+
+registerFeature("Anti-AFK", {
+	name = "Anti-AFK", section = miscLeft, icon = ICON.afk,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - afkLast < 25 then return end
+		afkLast = now
+		pcall(function()
+			keypress(0x42)
+			task.wait(0.05)
+			keyrelease(0x42)
+		end)
+	end,
+})
+
+makeHeader(miscRight, "tools & servers")
+
+miscRight:Button({
+	Name = "Server Hop",
+	Callback = function()
+		task.spawn(function()
+			local ok, result = pcall(function()
+				local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100"
+				local data = HttpService:JSONDecode(HttpService:GetAsync(url))
+				local best, bestCount = nil, math.huge
+				for _, s in ipairs(data.data or {}) do
+					if s.playing < bestCount and s.id ~= game.JobId then
+						best, bestCount = s.id, s.playing
+					end
+				end
+				return best
+			end)
+			if ok and result then
+				pcall(function() game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, result, LocalPlayer) end)
+			else
+				Window:Notify({ Title = "SOYHUB", Description = "server hop failed: " .. tostring(result), Lifetime = 4 })
+			end
+		end)
+	end,
+}, "ServerHop")
+
+miscRight:Button({
+	Name = "Load IY",
+	Callback = function()
+		pcall(function() loadstring(game:HttpGet("https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source"))() end)
+	end,
+}, "LoadIY")
+
+miscRight:Button({
+	Name = "Open Dex",
+	Callback = function()
+		pcall(function() loadstring(game:HttpGet("https://raw.githubusercontent.com/InfiniteYield/Dex/main/dex.lua"))() end)
+	end,
+}, "OpenDex")
+
+local function updateSpectators()
+	local c = getCamera()
+	if not c or not OPTS.spectatorList then hideDrawGroup("SPEC"); return end
+	local used = {}
+	local idx = 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and p.Character then
+			local head = p.Character:FindFirstChild("Head")
+			if head then
+				local vp, ok = c:WorldToViewportPoint(head.Position + Vector3.new(0, 1.4, 0))
+				if ok and vp.Z > 0 then
+					idx += 1
+					local k = "spec" .. idx
+					setDraw(getDraw("SPEC", k, "Text"), {
+						Text = "o " .. p.Name, Position = Vector2.new(vp.X, vp.Y),
+						Color = Color3.fromRGB(190, 210, 230), Size = 9,
+						Font = getVisualFont(appearance.espFont), Outline = true, Center = true, Transparency = 0.35,
+					})
+					used[k] = true
+				end
+			end
+		end
+	end
+	for k, d in pairs(drawPool()["SPEC"] or {}) do
+		if not used[k] then pcall(function() d.Visible = false end) end
+	end
+end
+registerFeature("Spectator / Overhead Tags", {
+	name = "Overhead Tags", section = miscRight, icon = ICON.player,
+	mode = "Toggle",
+	apply = function(on) if not on then hideDrawGroup("SPEC") end end,
+	tick = updateSpectators,
+})
+
+end
+
+do
+-- =========================
+-- SETTINGS FEATURES (watermark / panic / privacy)
+-- =========================
+wmGui = Instance.new("ScreenGui")
+wmGui.Name = "SoyHubWatermark"
+wmGui.ResetOnSpawn = false
+wmGui.IgnoreGuiInset = true
+wmGui.DisplayOrder = 900
+wmGui.Enabled = false
+wmGui.Parent = gethui() or game:GetService("CoreGui")
+STATE.watermarkGui = wmGui
+
+wmLabel = Instance.new("TextLabel")
+pcall(function() wmLabel.BackgroundColor3 = Color3.fromRGB(8, 10, 12) end)
+wmLabel.BackgroundTransparency = 0.3
+wmLabel.BorderSizePixel = 0
+wmLabel.Font = getUIFont(appearance.uiFont)
+wmLabel.TextSize = 12
+wmLabel.TextXAlignment = Enum.TextXAlignment.Left
+wmLabel.TextYAlignment = Enum.TextYAlignment.Center
+wmLabel.TextColor3 = appearance.accent or Color3.fromRGB(92,255,138)
+wmLabel.Position = UDim2.fromOffset(12, 8)
+wmLabel.AutomaticSize = Enum.AutomaticSize.XY
+wmLabel.Size = UDim2.new(0, 0, 0, 22)
+wmLabel.ZIndex = 10
+wmLabel.Parent = wmGui
+
+wmStroke = Instance.new("UIStroke")
+wmStroke.Color = appearance.accent or Color3.fromRGB(92,255,138)
+wmStroke.Thickness = 1
+wmStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+wmStroke.Parent = wmLabel
+
+local fpsFrames, fpsLast, fpsValue = 0, os.clock(), 60
+registerCleanup(RunService.Heartbeat:Connect(function()
+	fpsFrames += 1
+	local now = os.clock()
+	if now - fpsLast >= 0.5 then
+		fpsValue = math.floor(fpsFrames / (now - fpsLast))
+		fpsFrames, fpsLast = 0, now
+	end
+	if wmGui.Enabled and now - (OPTS.lastWm or 0) > 0.3 then
+		OPTS.lastWm = now
+		local names = {}
+		for _, f in ipairs(featureOrder) do
+			if f.active then table.insert(names, f.name) end
+		end
+		wmLabel.Text = "SOYHUB | " .. (#names > 0 and table.concat(names, ", ") or "idle") .. " | " .. fpsValue .. " fps | " .. os.date("%H:%M:%S")
+	end
+end))
+
+registerFeature("Watermark & FPS Counter", {
+	name = "Watermark", section = settingsLeft, icon = ICON.settings,
+	mode = "Toggle",
+	apply = function(on) pcall(function() wmGui.Enabled = on end) end,
+})
+
+OPTS.panicKey = Enum.KeyCode.RightAlt
+settingsLeft:Keybind({
+	Name = "Panic Key",
+	Default = OPTS.panicKey,
+	Callback = function() end,
+	onBinded = function(bind)
+		if bind and bind.EnumType == Enum.KeyCode then OPTS.panicKey = bind end
+	end,
+}, "PanicKeybind")
+
+registerCleanup(UserInputService.InputBegan:Connect(function(input, gpe)
+	if gpe then return end
+	if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == OPTS.panicKey then
+		restoreAllFeatures()
+		pcall(function() Window:SetState(false) end)
+		Window:Notify({ Title = "SOYHUB", Description = "panic: all features disabled", Lifetime = 3 })
+	end
+end))
+
+registerFeature("Streamer Mode / Hide Names", {
+	name = "Streamer Mode", section = settingsLeft, icon = ICON.eyeOff,
+	mode = "Toggle",
+	apply = function(on)
+		OPTS.streamerMode = on
+		if on then
+			if wmGui then wmGui.Enabled = false end
+			if LocalPlayer then
+				pcall(function()
+					LocalPlayer.DisplayName = "Player"
+					LocalPlayer.Name = "Player"
+				end)
+			end
+			hideDrawGroup("ESP")
+			hideDrawGroup("LOOT")
+		end
+	end,
+})
+
+do
+antiKickHook = nil
+registerFeature("Spoof / Anti-Kick Hook", {
+	name = "Anti-Kick", section = settingsLeft, icon = ICON.shieldOff,
+	mode = "Toggle",
+	apply = function(on)
+		if on and not antiKickHook then
+			local orig, hookFn
+			hookFn = function(self, method, ...)
+				if self == LocalPlayer and typeof(method) == "string" and string.lower(method) == "kick" then
+					if FEATURES["Spoof / Anti-Kick Hook"] and FEATURES["Spoof / Anti-Kick Hook"].active and not checkcaller() then
+						return true
+					end
+				end
+				return orig(self, method, ...)
+			end
+			local ok, res = pcall(function() return hookmetamethod(LocalPlayer, "__namecall", hookFn) end)
+			if ok then
+				antiKickHook = res
+				registerCleanup(function()
+					if antiKickHook then
+						pcall(function() hookmetamethod(LocalPlayer, "__namecall", antiKickHook) end)
+						antiKickHook = nil
+					end
+				end)
+			end
+		end
+	end,
+})
+end
+
+end
+
+do
+-- =========================
+-- ROB RUNNER GAME WIRING
+-- =========================
+function wrapFeature(id, newApply, newTick)
+	local f = FEATURES[id]
+	if not f then return end
+	local oldApply, oldTick = f.cfg.apply, f.cfg.tick
+	if newApply then
+		f.cfg.apply = function(on, feat)
+			newApply(on, feat)
+			if oldApply then pcall(oldApply, on, feat) end
+		end
+	end
+	if newTick then
+		f.cfg.tick = function(dt, feat)
+			newTick(dt, feat)
+			if oldTick then pcall(oldTick, dt, feat) end
+		end
+	end
+end
+
+local MV = GAME_HOOKS.gameConfig and GAME_HOOKS.gameConfig.Movement
+local speedKeys = { "WalkSpeed", "SprintSpeed", "AimSpeed", "CrouchSpeed", "AirSpeedCap", "SlideStartSpeed", "SlideMinSpeed", "DiveSpeed" }
+local savedMove = nil
+wrapFeature("Speed Hack", function(on)
+	if not MV then return end
+	if on then
+		if not savedMove then
+			savedMove = {}
+			for _, k in ipairs(speedKeys) do savedMove[k] = MV[k] end
+		end
+		for _, k in ipairs(speedKeys) do MV[k] = OPTS.speedValue end
+	elseif savedMove then
+		for k, v in pairs(savedMove) do MV[k] = v end
+		savedMove = nil
+	end
+end, function()
+	if not MV or not savedMove then return end
+	for _, k in ipairs(speedKeys) do
+		if MV[k] ~= OPTS.speedValue then MV[k] = OPTS.speedValue end
+	end
+	local h = getHumanoid()
+	if h and h.WalkSpeed ~= OPTS.speedValue then pcall(function() h.WalkSpeed = OPTS.speedValue end) end
+end)
+
+local savedJumpPower = nil
+wrapFeature("High Jump", function(on)
+	if not MV then return end
+	if on then
+		if savedJumpPower == nil then savedJumpPower = MV.JumpPower end
+		MV.JumpPower = OPTS.jumpPower
+		local h = getHumanoid()
+		if h then pcall(function() h.UseJumpPower = true; h.JumpPower = OPTS.jumpPower end) end
+	elseif savedJumpPower ~= nil then
+		MV.JumpPower = savedJumpPower
+		savedJumpPower = nil
+	end
+end, function()
+	if MV and savedJumpPower ~= nil then MV.JumpPower = OPTS.jumpPower end
+end)
+
+wrapFeature("Infinite Stamina", nil, function()
+	local api = GAME_HOOKS.getMovementApi()
+	if api and type(api.Refill) == "function" then pcall(function() api.Refill() end) end
+end)
+
+local savedRagdollAttr = nil
+wrapFeature("Anti-Ragdoll / No Fall Damage", function(on)
+	local c = getChar()
+	if not c then return end
+	if on then
+		if savedRagdollAttr == nil then savedRagdollAttr = c:GetAttribute("Ragdoll") end
+		pcall(function() c:SetAttribute("Ragdoll", false) end)
+	else
+		pcall(function() c:SetAttribute("Ragdoll", savedRagdollAttr) end)
+		savedRagdollAttr = nil
+	end
+end, function()
+	local c = getChar()
+	if c and c:GetAttribute("Ragdoll") then pcall(function() c:SetAttribute("Ragdoll", false) end) end
+	local h = getHumanoid()
+	if h and h.PlatformStand then pcall(function() h.PlatformStand = false end) end
+end)
+
+local savedActionSpeed = nil
+wrapFeature("Instant Interact", function(on)
+	if on then
+		if savedActionSpeed == nil then savedActionSpeed = LocalPlayer:GetAttribute("ActionSpeed") end
+		pcall(function() LocalPlayer:SetAttribute("ActionSpeed", 0.8) end)
+	else
+		pcall(function() LocalPlayer:SetAttribute("ActionSpeed", savedActionSpeed) end)
+		savedActionSpeed = nil
+	end
+end)
+
+local savedWeapons = {}
+wrapFeature("No Recoil & No Spread", function(on)
+	local cfgs = GAME_HOOKS.weaponConfigs and GAME_HOOKS.weaponConfigs.List
+	if not cfgs then return end
+	if on then
+		for id, w in pairs(cfgs) do
+			if type(w) == "table" and not savedWeapons[id] then
+				local rec = type(w.Recoil) == "table" and w.Recoil or nil
+				savedWeapons[id] = {
+					HipSpread = w.HipSpread, AimSpread = w.AimSpread,
+					SpreadPerShot = w.SpreadPerShot, MaxSpread = w.MaxSpread,
+					RecoilVertical = rec and rec.Vertical, RecoilHorizontal = rec and rec.Horizontal,
+				}
+				pcall(function()
+					w.HipSpread = 0; w.AimSpread = 0; w.SpreadPerShot = 0; w.MaxSpread = 0
+					if rec then rec.Vertical = 0; rec.Horizontal = 0 end
+				end)
+			end
+		end
+	else
+		for id, saved in pairs(savedWeapons) do
+			local w = cfgs[id]
+			if w then
+				pcall(function()
+					w.HipSpread = saved.HipSpread
+					w.AimSpread = saved.AimSpread
+					w.SpreadPerShot = saved.SpreadPerShot
+					w.MaxSpread = saved.MaxSpread
+					if type(w.Recoil) == "table" then
+						w.Recoil.Vertical = saved.RecoilVertical
+						w.Recoil.Horizontal = saved.RecoilHorizontal
+					end
+				end)
+			end
+		end
+		table.clear(savedWeapons)
+	end
+end)
+
+do
+	local fr = GAME_HOOKS.fireRemote
+	if fr then
+		local orig
+		pcall(function()
+			orig = hookmetamethod(fr, "__namecall", function(self, method, ...)
+				if self == fr and method == "FireServer" then
+					local args = { ... }
+					local silent = FEATURES["Silent Aim"] and FEATURES["Silent Aim"].active
+					local wall = FEATURES["Wallbang / Penetration"] and FEATURES["Wallbang / Penetration"].active
+					local magic = FEATURES["Magic Bullet"] and FEATURES["Magic Bullet"].active
+					local manip = FEATURES["Bullet Manipulator"] and FEATURES["Bullet Manipulator"].active
+					if not checkcaller() and (silent or wall or magic or manip) and type(args[2]) == "Vector3" and type(args[3]) == "table" then
+						local origin = args[2]
+						local target = currentAim and currentAim.part
+						if not target then
+							local best = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius)
+							target = best and best.part
+						end
+						if magic and OPTS.backtrack and FEATURES["Backtrack"] and FEATURES["Backtrack"].active then
+							for _, list in pairs(backtrackHistory) do
+								local rec = list[#list]
+								if rec and rec.t > os.clock() - 0.3 then target = rec.part break end
+							end
+						end
+						if target and target.Parent then
+							local delta = target.Position - origin
+							if delta.Magnitude > 0.01 then
+								local hits = { { Direction = delta.Unit, Hit = target, Position = target.Position } }
+								if manip then
+									local best2 = nearestTarget(UserInputService:GetMouseLocation(), OPTS.fovRadius)
+									if best2 and best2.target then
+										local extra = getAimPart(best2.target, OPTS.magicPart or "Head")
+										local d2 = extra.Position - origin
+										if d2.Magnitude > 0.01 then
+											table.insert(hits, { Direction = d2.Unit, Hit = extra, Position = extra.Position })
+										end
+									end
+								end
+								args[3] = hits
+							end
+						end
+					end
+					return orig(self, method, table.unpack(args, 1, #args))
+				end
+				return orig(self, method, ...)
+			end)
+		end)
+		if orig then
+			registerCleanup(function()
+				pcall(function() hookmetamethod(fr, "__namecall", orig) end)
+			end)
+		end
+	end
+end
+registerCleanup(UserInputService.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 and OPTS.customCrosshair and currentAim then
+		hitMarkerUntil = os.clock() + 0.12
+	end
+end))
+
+wrapFeature("Kill Aura / Reach", nil, function()
+	local now = os.clock()
+	if now - lastAura < 0.2 then return end
+	local root = getRoot()
+	if not root or not fireRemote then return end
+	local weaponId = GAME_HOOKS.getEquippedWeaponId()
+	if not weaponId then return end
+	for _, t in ipairs(getTargetChars(false)) do
+		if (t.root.Position - root.Position).Magnitude <= OPTS.killAuraRadius then
+			lastAura = now
+			local origin = getCamera() and getCamera().CFrame.Position or root.Position
+			local part = getAimPart(t, "Head")
+			local dir = part.Position - origin
+			if dir.Magnitude > 0.01 then
+				pcall(function()
+					fireRemote:FireServer(weaponId, origin, { { Direction = dir.Unit, Hit = part, Position = part.Position } }, { Sliding = false, Airborne = false })
+				end)
+			end
+			break
+		end
+	end
+end)
+
+wrapFeature("Auto-Sell / Remote Fence", nil, function()
+	local now = os.clock()
+	if now - (OPTS.lastSell or 0) < 2 then return end
+	OPTS.lastSell = now
+	if GAME_HOOKS.actionRemote then GAME_HOOKS.netInvoke("Fence.SellRemote") end
+end)
+
+wrapFeature("Remote Loot / Vacuum", nil, function()
+	local now = os.clock()
+	if now - (OPTS.lastVacuum or 0) < 0.8 then return end
+	OPTS.lastVacuum = now
+	local root = getRoot()
+	if not root then return end
+	if GAME_HOOKS.actionRemote then GAME_HOOKS.netInvoke("Inv.Ground") end
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and obj.Enabled then
+			local kind = string.lower(tostring(obj:GetAttribute("Kind") or ""))
+			local task = string.lower(tostring(obj:GetAttribute("Task") or ""))
+			if (kind == "loot" or kind == "cargo" or task == "grab") and obj.Parent and obj.Parent:IsA("BasePart") then
+				if (obj.Parent.Position - root.Position).Magnitude < 30 then
+					pcall(function() fireproximityprompt(obj) end)
+				end
+			end
+		end
+	end
+end)
+
+
+end
+
+do
+-- Tab signal tracking (for active highlight)
+local function bindTabSignals()
+	local base = getBase()
+	if not base then return end
+	local switchers = base:FindFirstChild("Sidebar")
+		and base.Sidebar:FindFirstChild("SidebarGroup")
+		and base.Sidebar.SidebarGroup:FindFirstChild("TabSwitchers")
+		and base.Sidebar.SidebarGroup.TabSwitchers:FindFirstChild("TabSwitchersScrollingFrame")
+		and base.Sidebar.SidebarGroup.TabSwitchers.TabSwitchersScrollingFrame:FindFirstChild("Section")
+		and base.Sidebar.SidebarGroup.TabSwitchers.TabSwitchersScrollingFrame.Section:FindFirstChild("SectionTabSwitchers")
+	if not switchers then return end
+
+	STATE.tabConns = {}
+	STATE.tabClickByName = {}
+	local content = base:FindFirstChild("Content")
+	-- Grab Maclib's internal tabs table (from SelectCurrentTab's upvalues) so we can swap
+	-- tab content instantly WITHOUT its 0.15s transparency tweens (the source of flicker).
+	local macTabs = nil
+	local firstTab = nil
+	for _, tab in ipairs(switchers:GetChildren()) do
+		if tab:IsA("TextButton") and tab:FindFirstChild("TabSwitcherName") then firstTab = tab break end
+	end
+	if firstTab then
+		pcall(function()
+			for _, c in ipairs(getconnections(firstTab.MouseButton1Click)) do
+				local fn = c.Function
+				if fn then
+					local sel = debug.getupvalue(fn, 1)
+					if type(sel) == "function" then
+						local candidate = debug.getupvalue(sel, 2)
+						if type(candidate) == "table" and candidate[firstTab] and candidate[firstTab].tabContent then
+							macTabs = candidate
+						end
+					end
+				end
+			end
+		end)
+	end
+	local function switchTab(name)
+		if activeTabName == name then return end
+		STATE.closeModeMenu()
+		activeTabName = name
+		if macTabs and content then
+			for _, info in pairs(macTabs) do
+				if info.tabContent then pcall(function() info.tabContent.Parent = nil end) end
+			end
+			for _, tab in ipairs(switchers:GetChildren()) do
+				if tab:IsA("TextButton") then
+					local n = tab:FindFirstChild("TabSwitcherName")
+					if n and n.Text == name then
+						local info = macTabs[tab]
+						if info and info.tabContent then info.tabContent.Parent = content end
+					end
+				end
+			end
+		end
+		refreshTabHighlight()
+	end
+	STATE.selectTab = switchTab
+	for _, tab in ipairs(switchers:GetChildren()) do
+		if tab:IsA("TextButton") then
+			local n = tab:FindFirstChild("TabSwitcherName")
+			if n and n:IsA("TextLabel") then
+				-- keep labels readable (no cutoffs / no squished wrap)
+				n.TextWrapped = false
+				pcall(function() n.TextTruncate = Enum.TextTruncate.None end)
+				n.TextXAlignment = Enum.TextXAlignment.Left
+				n.AutomaticSize = Enum.AutomaticSize.None
+				tab.AutomaticSize = Enum.AutomaticSize.None
+				tab.Size = UDim2.new(1, 0, 0, 32)
+
+				-- rounded image icon, cleanly spaced from tab name
+				setupTabIcon(tab, n.Text)
+
+				local stroke = tab:FindFirstChildOfClass("UIStroke")
+				if stroke then
+					pcall(function() stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border end)
+				end
+				local handler = function() switchTab(n.Text) end
+				STATE.tabClickByName[n.Text] = handler
+				-- Disable Maclib's tweening SelectCurrentTab connection on this button
+				pcall(function()
+					for _, c in ipairs(getconnections(tab.MouseButton1Click)) do
+						if c.Function and c.Function ~= handler then c:Disable() end
+					end
+				end)
+				table.insert(STATE.tabConns, tab.MouseButton1Click:Connect(handler))
+			end
+		end
+	end
+	refreshTabHighlight()
+end
+
+-- Custom simple controls: minimize + close (sharp, small) at TOP RIGHT of the whole menu
+local function ensureCustomControls()
+	local base = getBase()
+	if not base then return end
+
+	local oldMin = base:FindFirstChild("SoyHubMinBtn")
+	local oldClose = base:FindFirstChild("SoyHubCloseBtn")
+	if oldMin then oldMin:Destroy() end
+	if oldClose then oldClose:Destroy() end
+
+	local function makeBtn(name, text, xOffset)
+		local btn = Instance.new("TextButton")
+		btn.Name = name
+		btn.AnchorPoint = Vector2.new(1, 0)
+		btn.Position = UDim2.new(1, xOffset, 0, 12)
+		btn.Size = UDim2.fromOffset(28, 18)
+		pcall(function() btn.BackgroundColor3 = appearance.input or Color3.fromRGB(16,30,22) end)
+		btn.BorderSizePixel = 0
+		btn.AutoButtonColor = false
+		btn.Text = text
+		btn.Font = Enum.Font.Code
+		btn.TextSize = 14
+		btn.TextColor3 = appearance.text or Color3.fromRGB(220,255,228)
+		btn.ZIndex = 50
+		btn.Parent = base
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = accentMix(0.55)
+		stroke.Thickness = 1
+		stroke.Parent = btn
+
+		btn.MouseEnter:Connect(function()
+			pcall(function() btn.BackgroundColor3 = accentMix(0.55) or (appearance.input or Color3.fromRGB(16,30,22)) end)
+			btn.TextColor3 = appearance.accent or Color3.fromRGB(92,255,138)
+		end)
+		btn.MouseLeave:Connect(function()
+			pcall(function() btn.BackgroundColor3 = appearance.input or Color3.fromRGB(16,30,22) end)
+			btn.TextColor3 = appearance.text or Color3.fromRGB(220,255,228)
+		end)
+		return btn
+	end
+
+	local closeBtn = makeBtn("SoyHubCloseBtn", "X", -8)
+	local minBtn = makeBtn("SoyHubMinBtn", "_", -40)
+
+	closeBtn.MouseButton1Click:Connect(function()
+		pcall(function() Window:Unload() end)
+	end)
+	minBtn.MouseButton1Click:Connect(function()
+		local newState = not Window:GetState()
+		Window:SetState(newState)
+		applyAppearance()
+	end)
+
+	STATE.customControls = { closeBtn, minBtn }
+end
+
+refreshCustomControls = function()
+	local base = getBase()
+	if not base then return end
+	local closeBtn = base:FindFirstChild("SoyHubCloseBtn")
+	local minBtn = base:FindFirstChild("SoyHubMinBtn")
+	if closeBtn and closeBtn:IsA("TextButton") then
+		closeBtn.Position = UDim2.new(1, -8, 0, 8)
+		closeBtn.ZIndex = 60
+	end
+	if minBtn and minBtn:IsA("TextButton") then
+		minBtn.Position = UDim2.new(1, -40, 0, 8)
+		minBtn.ZIndex = 60
+	end
+end
+
+-- Style new Maclib elements synchronously on creation (no unstyled/font-flash frames),
+-- then run one debounced full layout pass after the tab build settles.
+local function fontFor(obj)
+	if obj.Name == "CurrentTab" or obj.Name == "Title" or obj.Name == "HeaderText" then
+		return getUIFont(appearance.headerFont)
+	end
+	return getUIFont(appearance.uiFont)
+end
+local function guardFont(obj)
+	if not (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox")) then return end
+	local conn = obj:GetPropertyChangedSignal("Font"):Connect(function()
+		if STATE.styleBusy then return end
+		local want = fontFor(obj)
+		if obj.Font ~= want then
+			STATE.styleBusy = true
+			pcall(function() obj.Font = want end)
+			STATE.styleBusy = false
+		end
+	end)
+	registerCleanup(conn)
+end
+local baseNow = getBase()
+if baseNow then
+	STATE.styleConn = baseNow.DescendantAdded:Connect(function(obj)
+		if STATE.styleBusy then return end
+		local b = getBase()
+		if not b then return end
+		STATE.styleBusy = true
+		pcall(function()
+			styleObject(obj, b)
+			if obj:IsA("GuiObject") and (obj.Name == "Section" or obj.Name == "Dropdown" or obj.Name == "Toggle") then
+				normalizeElementLayout(obj)
+			end
+			if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+				guardFont(obj)
+			end
+		end)
+		STATE.styleBusy = false
+	end)
+end
+
+STATE.styleLoop = RunService.Heartbeat:Connect(function()
+	local now = os.clock()
+	if (STATE.lastStyle or 0) + 5.0 > now then return end
+	STATE.lastStyle = now
+	if STATE.applyAppearance then STATE.applyAppearance() end
+end)
+
+MacLib:SetFolder("SoyHub")
+STATE.appearance = appearance
+STATE.themes = themes
+STATE.applyAppearance = applyAppearance
+STATE.closeModeMenu = closeModeMenu
+tabs.Menu:Select()
+activeTabName = "Menu"
+bindTabSignals()
+ensureCustomControls()
+buildBackground(appearance.background)
+buildAmbient()
+applyAppearance()
+pcall(function() MacLib:LoadAutoLoadConfig() end)
+appearance.width = math.clamp(tonumber(appearance.width) or 660, 600, 1200)
+appearance.height = math.clamp(tonumber(appearance.height) or 620, 500, 950)
+appearance.scale = math.clamp(tonumber(appearance.scale) or 100, 85, 130)
+applyAppearance()
+buildBackground(appearance.background or "Grid")
+buildAmbient()
+
+-- Drag anywhere on menu except interactive controls
+local function isInteractiveControl(obj)
+	if not (obj:IsA("GuiObject")) then return false end
+	-- our own top-right controls should count as interactive (not draggable)
+	if obj.Name == "SoyHubMinBtn" or obj.Name == "SoyHubCloseBtn" then return true end
+	-- plain title/header/sidebar background areas should NOT block dragging
+	if obj.Name == "Title" or obj.Name == "Subtitle" or obj.Name == "TitleFrame" or obj.Name == "InformationHolder"
+		or obj.Name == "Information" or obj.Name == "Topbar" or obj.Name == "Sidebar" or obj.Name == "SidebarGroup"
+		or obj.Name == "Changelog" or obj.Name == "Section" or obj.Name == "Elements" or obj.Name == "Content" then
+		-- only block if it's actually an interactive control type/name (handled above/below)
+		if obj:IsA("TextButton") or obj:IsA("ImageButton") or obj:IsA("TextBox") then return true end
+		-- allow dragging from container/background frames
+		if obj:IsA("Frame") or obj:IsA("ScrollingFrame") then return false end
+	end
+	if obj.Name == "SoyHubMinBtn" or obj.Name == "SoyHubCloseBtn" then return true end
+	if obj:IsA("TextBox") then return true end
+	if obj:IsA("TextButton") or obj:IsA("ImageButton") then return true end
+	if obj:IsA("TextLabel") then
+		local n = string.lower(obj.Name)
+		-- labels inside controls are fine to block only when they are part of interactive widgets
+		local p = obj.Parent
+		if p and p ~= obj and (p:IsA("TextButton") or p:IsA("ImageButton") or p:IsA("TextBox")) then return true end
+		if string.find(n, "slider") or string.find(n, "toggle") or string.find(n, "dropdown") or string.find(n, "keybind") then return true end
+		return false
+	end
+	local n = string.lower(obj.Name)
+	if string.find(n, "slider") or string.find(n, "toggle") or string.find(n, "dropdown")
+		or string.find(n, "keybind") or string.find(n, "colorpicker") or string.find(n, "input")
+		or string.find(n, "button") or string.find(n, "windowcontrols") or string.find(n, "tabswitcher")
+		or string.find(n, "config") or string.find(n, "interact") or string.find(n, "moveicon")
+		or string.find(n, "search") or string.find(n, "prompt") or string.find(n, "scrollbar") then
+		return true
+	end
+	return false
+end
+
+task.spawn(function()
+	local base = getBase()
+	for _ = 1, 20 do
+		if base then break end
+		task.wait(0.1)
+		base = getBase()
+	end
+	if not base then return end
+
+	local function isPointerOnControl(pos)
+		for _, d in ipairs(base:GetDescendants()) do
+			if d:IsA("GuiObject") and isInteractiveControl(d) then
+				local ap, as = d.AbsolutePosition, d.AbsoluteSize
+				if pos.X >= ap.X and pos.X <= ap.X + as.X and pos.Y >= ap.Y and pos.Y <= ap.Y + as.Y then
+					local visible, cur = true, d
+					while cur and cur ~= base do
+						if cur:IsA("GuiObject") and not cur.Visible then visible = false break end
+						cur = cur.Parent
+					end
+					if visible then return true end
+				end
+			end
+		end
+		return false
+	end
+
+	local dragging = false
+	local dragStart, startPos
+	local function beginDrag(pos) dragging = true dragStart = pos startPos = base.Position end
+	local function updateDrag(pos)
+		if not dragging then return end
+		local delta = pos - dragStart
+		base.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+	end
+
+	local dragConn = base.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		if isPointerOnControl(input.Position) then return end
+		beginDrag(input.Position)
+	end)
+	local dragChangedConn = base.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			updateDrag(input.Position)
+		end
+	end)
+	local uisDragConn = UserInputService.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			updateDrag(input.Position)
+		end
+	end)
+	local uisEndConn = UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+	STATE.dragConns = { dragConn, dragChangedConn, uisDragConn, uisEndConn }
+end)
+
+end
+
+-- Intro splash (sharp, terminal)
+task.spawn(function()
+	local base = getBase()
+	for _ = 1, 20 do
+		if base then break end
+		task.wait(0.1)
+		base = getBase()
+	end
+	if not base or STATE.splashDone then return end
+	STATE.splashDone = true
+
+	local splash = Instance.new("Frame")
+	splash.Name = "SoyHubIntro"
+	splash.Size = UDim2.fromScale(1, 1)
+	pcall(function() splash.BackgroundColor3 = Color3.fromRGB(8, 10, 12) end)
+	splash.BackgroundTransparency = 0
+	splash.BorderSizePixel = 0
+	splash.ZIndex = 100
+	splash.Parent = base
+	STATE.intro = splash
+
+	local line = Instance.new("Frame")
+	line.AnchorPoint = Vector2.new(0.5, 0.5)
+	line.Position = UDim2.fromScale(0.5, 0.58)
+	line.Size = UDim2.new(0, 220, 0, 2)
+	pcall(function() line.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
+	line.BorderSizePixel = 0
+	line.ZIndex = 101
+	line.Parent = splash
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.fromScale(0, 1)
+	pcall(function() fill.BackgroundColor3 = Color3.fromRGB(255, 255, 255) end)
+	fill.BorderSizePixel = 0
+	fill.ZIndex = 102
+	fill.Parent = line
+
+	local title = Instance.new("TextLabel")
+	title.BackgroundTransparency = 1
+	title.AnchorPoint = Vector2.new(0.5, 0.5)
+	title.Position = UDim2.fromScale(0.5, 0.45)
+	title.Size = UDim2.new(1, 0, 0, 44)
+	title.Font = Enum.Font.Code
+	title.Text = "SOYHUB // UNIVERSAL"
+	title.TextSize = 28
+	title.TextColor3 = appearance.accent or Color3.fromRGB(92,255,138)
+	title.ZIndex = 101
+	title.Parent = splash
+
+	local sub = Instance.new("TextLabel")
+	sub.BackgroundTransparency = 1
+	sub.AnchorPoint = Vector2.new(0.5, 0.5)
+	sub.Position = UDim2.fromScale(0.5, 0.52)
+	sub.Size = UDim2.new(1, 0, 0, 20)
+	sub.Font = Enum.Font.Code
+	sub.Text = "> loading modules..."
+	sub.TextSize = 13
+	sub.TextColor3 = Color3.fromRGB(200, 210, 225)
+	sub.ZIndex = 101
+	sub.Parent = splash
+
+	TweenService:Create(fill, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), {Size = UDim2.fromScale(1, 1)}):Play()
+	task.wait(1.0)
+	if splash and splash.Parent then splash:Destroy() end
+	if STATE.intro == splash then STATE.intro = nil end
+end)
+
+Window:Notify({
+	Title = "SOYHUB",
+	Description = "> loaded. rightctrl to toggle. menu tab = customization.",
+	Lifetime = 5
+})
+
+Window.onUnloaded(function()
+	if STATE.intro and STATE.intro.Parent then pcall(function() STATE.intro:Destroy() end) end
+	cleanupOld()
+end)
+
+print("[SoyHub] UI loaded")
