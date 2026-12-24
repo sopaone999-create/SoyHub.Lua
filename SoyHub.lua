@@ -38,6 +38,7 @@ local function cleanupOld()
 	if STATE.bgLoop then pcall(function() STATE.bgLoop:Disconnect() end) end
 	if STATE.ambientLoop then pcall(function() STATE.ambientLoop:Disconnect() end) end
 	if STATE.logoLoop then pcall(function() STATE.logoLoop:Disconnect() end); STATE.logoLoop = nil end
+	if STATE.antiAfkLoop then pcall(function() STATE.antiAfkLoop:Disconnect() end); STATE.antiAfkLoop = nil end
 	if STATE.tabConns then for _, c in ipairs(STATE.tabConns) do pcall(function() c:Disconnect() end) end end
 	if STATE.dragConns then for _, c in ipairs(STATE.dragConns) do pcall(function() c:Disconnect() end) end end
 	if STATE.switchConns then for _, c in ipairs(STATE.switchConns) do pcall(function() c:Disconnect() end) end end
@@ -4349,12 +4350,27 @@ local GEAR_EXCLUDE = { HumanoidRootPart = true, Gun = true, Mag = true, Stock = 
 local CARGO_LABELS = {
 	Box = "CARGO BOX", SmallSafe = "SMALL SAFE", BigSafe = "BIG SAFE", Premium = "PREMIUM CARGO",
 	["Cargo Box"] = "CARGO BOX", ["Small Safe"] = "SMALL SAFE", ["Big Safe"] = "BIG SAFE",
+	-- Palm City / ROB RUN cargo & loot ids (ReplicatedStorage.Shared.Config.Cargo)
+	MoneyBag = "MONEY BAG", BankBag = "BANK BAG", Briefcase = "BRIEFCASE",
+	JewelBox = "JEWEL BOX", WatchCase = "WATCH CASE", DiamondCase = "DIAMOND CASE",
+	PortableSafe = "PORTABLE SAFE", GoldSafe = "GOLD SAFE", Crown = "ROYAL CROWN",
+	GoldPanther = "GOLDEN PANTHER",
 }
 local CARGO_COLORS = {
 	["CARGO BOX"] = Color3.fromRGB(95, 225, 255),
 	["SMALL SAFE"] = Color3.fromRGB(190, 130, 255),
 	["BIG SAFE"] = Color3.fromRGB(255, 190, 80),
 	["PREMIUM CARGO"] = Color3.fromRGB(255, 215, 100),
+	["MONEY BAG"] = Color3.fromRGB(120, 255, 160),
+	["BANK BAG"] = Color3.fromRGB(120, 255, 160),
+	["BRIEFCASE"] = Color3.fromRGB(190, 130, 255),
+	["JEWEL BOX"] = Color3.fromRGB(120, 220, 255),
+	["WATCH CASE"] = Color3.fromRGB(120, 220, 255),
+	["DIAMOND CASE"] = Color3.fromRGB(120, 220, 255),
+	["PORTABLE SAFE"] = Color3.fromRGB(255, 190, 80),
+	["GOLD SAFE"] = Color3.fromRGB(255, 215, 100),
+	["ROYAL CROWN"] = Color3.fromRGB(255, 215, 100),
+	["GOLDEN PANTHER"] = Color3.fromRGB(255, 215, 100),
 }
 
 function getWardrobeParts(char)
@@ -4494,6 +4510,15 @@ OPTS.chamsOutlineVisible = Color3.fromRGB(255, 255, 255)
 OPTS.chamsOutlineHidden = Color3.fromRGB(255, 200, 120)
 OPTS.lootTextColor = Color3.fromRGB(120, 255, 120)
 OPTS.worldAccentColor = Color3.fromRGB(92, 255, 138)
+STATE.lootFilterOptions = {
+	"All Loot", "Drillable Safes", "Palm City Sites", "Cargo & Safes",
+	"Plot Storage", "Cash & Valuables", "Active Prompts",
+}
+OPTS.lootFilter = "All Loot"
+OPTS.espWorldPois = false
+OPTS.espRobberySites = false
+OPTS.espCargoWorld = false
+OPTS.espFence = false
 OPTS.chams = false
 OPTS.selfChams = false
 OPTS.gunChams = false
@@ -6122,89 +6147,415 @@ visualLeft:Slider({
 	Callback = function(v) OPTS.espMaxDist = v end,
 }, "EspMaxDist")
 
--- Drillable safes around the map (Apartment 1, Apartment 2, Aurum Jewelers, plus
--- Pharmacy / Quick Guns safes). Cached and refreshed so spawned SafeDrill parts appear.
+;(function() -- Palm City / ROB RUN loot module (own function scope, keeps main chunk under 200 registers)
+-- Palm City / ROB RUN loot map: drillable safes (Bank Office_Safe, Casino Safe_114/120,
+-- Jewelry/Bank safes), PortableSafe cargo, Outskirts Plot Storage_Safe, POIs and Yard portal.
+-- Cached so spawned SafeDrill / robbery parts appear without hammering GetDescendants.
 local safeCache, safeCacheAt = {}, 0
 local lootChamHighlights = {}
+local VALUABLE_WORDS = { "cash", "money", "gold", "jewel", "diamond", "watch", "chip", "bag", "stack", "bar", "ring", "gem", "art" }
+local function isValuableText(txt)
+	for _, w in ipairs(VALUABLE_WORDS) do if txt:find(w, 1, true) then return true end end
+	return false
+end
+local function lootAllowed(cat)
+	local f = OPTS.lootFilter or "All Loot"
+	if f == "All Loot" then return true end
+	if f == "Drillable Safes" then return cat == "safes" end
+	if f == "Palm City Sites" then return cat == "sites" end
+	if f == "Cargo & Safes" then return cat == "safes" or cat == "cargo" end
+	if f == "Plot Storage" then return cat == "plots" end
+	if f == "Cash & Valuables" then return cat == "valuables" or cat == "prompts" end
+	if f == "Active Prompts" then return cat == "prompts" end
+	return true
+end
+local function firstPart(inst)
+	if inst:IsA("BasePart") then return inst end
+	if inst:IsA("Model") and inst.PrimaryPart then return inst.PrimaryPart end
+	for _, x in ipairs(inst:GetDescendants()) do if x:IsA("BasePart") then return x end end
+	return nil
+end
+local function classifySafeNode(inst)
+	local n = string.lower(inst.Name)
+	local f = string.lower(inst:GetFullName())
+	if not (n:find("safe") or n:find("drill")) then return nil end
+	if f:find("outskirts") then return "PLOT STORAGE", "plots" end
+	if f:find("workspace.cargo") then return "PORTABLE SAFE", "cargo" end
+	if n == "office_safe" or n == "loot_bigsafe" or n:find("bigsafe") then return "BIG SAFE (DRILL)", "safes" end
+	if n == "safe_114" or n == "safe_120" or n == "loot_safe" or n:find("safe_") then return "SAFE (DRILL)", "safes" end
+	if n == "safedrill" or n == "safedoor" or n == "safedoormodel" then return "SAFE DRILL", "safes" end
+	return "DRILLABLE SAFE", "safes"
+end
 local function getDrillableSafes()
 	local now = os.clock()
-	if now - safeCacheAt < 2 and #safeCache > 0 then return safeCache end
+	if now - safeCacheAt < 1.5 and #safeCache > 0 then return safeCache end
 	safeCacheAt = now
-	local out, seen = {}, {}
-	local city = Workspace:FindFirstChild("Map")
-		and Workspace.Map:FindFirstChild("Island")
-		and Workspace.Map.Island:FindFirstChild("CitySites")
-	if city then
-		for _, d in ipairs(city:GetDescendants()) do
-			if d:IsA("BasePart") or d:IsA("Model") then
-				local n = d.Name
-				local label
-				if n == "Loot_BigSafe" then label = "BIG SAFE (DRILL)"
-				elseif n == "Loot_Safe" then label = "SAFE (DRILL)"
-				elseif n == "SafeDoor" or n == "SafeDoorModel" or n == "SafeDrill" then label = "SAFE DRILL"
-				elseif n:lower():find("safe") or n:lower():find("drill") then label = "DRILLABLE SAFE" end
+	local out, seen, spots = {}, {}, {}
+	local roots = {}
+	for _, name in ipairs({ "Map", "Cargo", "Outskirts" }) do
+		local r = Workspace:FindFirstChild(name)
+		if r then table.insert(roots, r) end
+	end
+	for _, r in ipairs(roots) do
+		for _, d in ipairs(r:GetDescendants()) do
+			if d:IsA("Model") or d:IsA("Folder") then
+				local label, cat = classifySafeNode(d)
 				if label and not seen[d] then
-					local p = d:IsA("BasePart") and d or d:FindFirstChildOfClass("BasePart")
-					if not p and d:IsA("Model") then
-						for _, x in ipairs(d:GetDescendants()) do if x:IsA("BasePart") then p = x break end end
+					local skip = false
+					local anc = d.Parent
+					while anc and anc ~= r do
+						if seen[anc] then skip = true break end
+						anc = anc.Parent
 					end
-					if p then
-						seen[d] = true
-						table.insert(out, { model = d, part = p, label = label })
+					if not skip then
+						local p = firstPart(d)
+						if p then
+							local pos = p.Position
+							local dup = false
+							for _, sp in ipairs(spots) do
+								if sp.cat == cat and (sp.pos - pos).Magnitude < 5 then dup = true break end
+							end
+							if not dup then
+								seen[d] = true
+								table.insert(spots, { pos = pos, cat = cat })
+								table.insert(out, { model = d, part = p, label = label, category = cat })
+							end
+						end
 					end
 				end
+			end
+		end
+	end
+	-- Static Palm City POIs even while the city is streamed out
+	local pois = game.ReplicatedStorage:FindFirstChild("MapData")
+		and game.ReplicatedStorage.MapData:FindFirstChild("Pois")
+	if pois then
+		for _, cfg in ipairs(pois:GetChildren()) do
+			local pos = cfg:GetAttribute("Position")
+			local name = cfg:GetAttribute("Name")
+			if typeof(pos) == "Vector3" and name then
+				table.insert(out, { pos = pos, label = string.upper(name), category = "sites" })
+			end
+		end
+	end
+	-- Yard <-> Outskirts Portal
+	local mapRoot = Workspace:FindFirstChild("Map")
+	if mapRoot then
+		for _, d in ipairs(mapRoot:GetDescendants()) do
+			if d:IsA("BasePart") and d.Name == "Portal_Screen" then
+				table.insert(out, { part = d, model = d.Parent, label = "YARD PORTAL", category = "sites" })
+				break
 			end
 		end
 	end
 	safeCache = out
 	return out
 end
+STATE.getDrillableSafes = getDrillableSafes
 
-local function updateLootChams(safes, drawUsed)
-	local c = getCamera()
-	local want = OPTS.lootChams and (FEATURES["Loot ESP"] and FEATURES["Loot ESP"].active)
-	local live = {}
-	for _, s in ipairs(safes) do
-		local px = s.part.Position
-		local vp, inFront = c and c:WorldToViewportPoint(px) or nil, false
-		if c then vp, inFront = c:WorldToViewportPoint(px) end
-		if inFront and vp.Z > 0 then
-			local k = "safec_" .. tostring(s.part:GetFullName())
-			drawUsed[k] = true
-			local vis = isTargetVisible({ char = nil }, s.part)
-			local col = vis and (OPTS.lootChamColorVisible or OPTS.lootTextColor) or (OPTS.lootChamColorHidden or OPTS.lootTextColor)
-			setDraw(getDraw("LOOT", k, "Text"), {
-				Text = "[" .. s.label .. "]", Position = Vector2.new(vp.X, vp.Y - 24),
-				Color = col, Size = 10, Font = getVisualFont(appearance.espFont),
-				Outline = true, Center = true, Transparency = 0,
-			})
-			if want then
-				live[k] = true
-				local hl = lootChamHighlights[k]
-				if not hl or hl.Parent ~= s.model then
-					if hl then pcall(function() hl:Destroy() end) end
-					hl = Instance.new("Highlight")
-					hl.Name = "SoyHubSafeChams"
-					hl.Adornee = s.model
-					hl.FillTransparency = OPTS.lootChamTransparency or 0.45
-					hl.OutlineTransparency = 0.05
-					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-					hl.Parent = s.model
-					lootChamHighlights[k] = hl
-					table.insert(STATE.featureDrawings, hl)
-				end
-				pcall(function()
-					hl.FillColor = col
-					hl.OutlineColor = col:Lerp(Color3.new(1,1,1), 0.35)
-					hl.FillTransparency = OPTS.lootChamTransparency or 0.45
-				end)
+local function lootNodeColor(vis)
+	if OPTS.chamsVisibilityColors then
+		return vis and (OPTS.chamsFillVisible or OPTS.lootTextColor) or (OPTS.chamsFillHidden or OPTS.lootTextColor)
+	end
+	return vis and (OPTS.lootChamColorVisible or OPTS.lootTextColor) or (OPTS.lootChamColorHidden or OPTS.lootTextColor)
+end
+
+-- Fence / sell-table state (ROB RUNNERS): Fence.Info gives live trunk bag value and
+-- the current payout offer ("money on the table"); selling can drop physical cash on
+-- Drop_Sites.The_Fence.Payout_Tables, which is picked up with nearby grab prompts.
+local fenceInfoCache, fenceInfoAt = {}, 0
+local fencePosCache, fencePosAt = nil, 0
+local groundBagsCache, groundBagsAt = {}, 0
+STATE.fenceInfo = fenceInfoCache
+local function fmtMoney(n)
+	local s = tostring(math.floor(tonumber(n) or 0))
+	return s:reverse():gsub("%d%d%d", "%1,"):gsub(",$", ""):reverse()
+end
+local function bagMoney(b)
+	if type(b) ~= "table" then return 0 end
+	for _, key in ipairs({ "Cash", "Worth", "Value", "Amount", "Payout", "Total" }) do
+		local v = b[key]
+		if type(v) == "number" and v > 0 then return v end
+	end
+	if type(b.items) == "table" then
+		local sum = 0
+		for _, it in pairs(b.items) do
+			if type(it) == "table" and type(it.Cash) == "number" then sum += it.Cash end
+		end
+		if sum > 0 then return sum end
+	end
+	return 0
+end
+local function bagPos(b)
+	if type(b) ~= "table" then return nil end
+	for _, key in ipairs({ "Pos", "Position", "At", "CFrame" }) do
+		local v = b[key]
+		if typeof(v) == "Vector3" then return v end
+		if typeof(v) == "CFrame" then return v.Position end
+	end
+	return nil
+end
+local function getFenceInfo()
+	local now = os.clock()
+	if now - fenceInfoAt < 1.5 then return fenceInfoCache end
+	fenceInfoAt = now
+	if GAME_HOOKS.actionRemote then
+		local res = GAME_HOOKS.netInvoke("Fence.Info")
+		if type(res) == "table" and res.ok then fenceInfoCache = res end
+	end
+	STATE.fenceInfo = fenceInfoCache
+	return fenceInfoCache
+end
+local function getGroundBags()
+	local now = os.clock()
+	if now - groundBagsAt < 1.0 then return groundBagsCache end
+	groundBagsAt = now
+	if GAME_HOOKS.actionRemote then
+		local res = GAME_HOOKS.netInvoke("Inv.Ground")
+		if type(res) == "table" and type(res.bags) == "table" then groundBagsCache = res.bags end
+	end
+	return groundBagsCache
+end
+local function getFenceLocation()
+	local now = os.clock()
+	if fencePosCache and now - fencePosAt < 3 then return fencePosCache end
+	fencePosAt = now
+	local pois = game.ReplicatedStorage:FindFirstChild("MapData")
+		and game.ReplicatedStorage.MapData:FindFirstChild("Pois")
+	if pois then
+		for _, cfg in ipairs(pois:GetChildren()) do
+			if cfg:GetAttribute("Type") == "Fence" then
+				local pos = cfg:GetAttribute("Position")
+				if typeof(pos) == "Vector3" then fencePosCache = pos return pos end
 			end
 		end
+	end
+	local tables = Workspace:FindFirstChild("Map")
+		and Workspace.Map:FindFirstChild("Palm_City")
+		and Workspace.Map.Palm_City:FindFirstChild("Drop_Sites")
+		and Workspace.Map.Palm_City.Drop_Sites:FindFirstChild("The_Fence")
+	if tables then
+		local p = firstPart(tables)
+		if p then fencePosCache = p.Position return p.Position end
+	end
+	return nil
+end
+-- Payouts are split into stacks (Cargo.CashPerStack = 2500, MaxStacks = 24), so sum
+-- every physical stack on the fence table plus any ground bags reported by Inv.Ground.
+local function getFenceTableCash()
+	local fpos = getFenceLocation()
+	local folder = Workspace:FindFirstChild("Map")
+		and Workspace.Map:FindFirstChild("Palm_City")
+		and Workspace.Map.Palm_City:FindFirstChild("Drop_Sites")
+		and Workspace.Map.Palm_City.Drop_Sites:FindFirstChild("The_Fence")
+	local stacks = {}
+	if folder then
+		for _, d in ipairs(folder:GetDescendants()) do
+			if d:IsA("BasePart") or d:IsA("Model") or d:IsA("Folder") then
+				for _, key in ipairs({ "Cash", "Value", "Worth", "Amount", "Payout" }) do
+					local v = d:GetAttribute(key)
+					if type(v) == "number" and v > 0 then
+						local p = firstPart(d)
+						table.insert(stacks, { amount = v, pos = p and p.Position or nil })
+						break
+					end
+				end
+			end
+		end
+	end
+	for _, b in ipairs(getGroundBags()) do
+		local money = bagMoney(b)
+		local pos = bagPos(b)
+		if money > 0 and (not fpos or not pos or (pos - fpos).Magnitude <= 45) then
+			local dup = false
+			for _, s in ipairs(stacks) do
+				if s.amount == money and s.pos and pos and (s.pos - pos).Magnitude < 2 then dup = true break end
+			end
+			if not dup then table.insert(stacks, { amount = money, pos = pos }) end
+		end
+	end
+	local total = 0
+	for _, s in ipairs(stacks) do total += s.amount end
+	return total, #stacks, stacks
+end
+local function getVehicleNear(pos, maxDist)
+	if not pos then return false, nil end
+	for _, v in ipairs(Workspace:FindFirstChild("Vehicles") and Workspace.Vehicles:GetChildren() or {}) do
+		if v:IsA("Model") and (v:GetAttribute("Owner") == LocalPlayer.UserId or v:GetAttribute("Driver") == LocalPlayer.UserId) then
+			local p = v.PrimaryPart or firstPart(v)
+			if p and (p.Position - pos).Magnitude <= maxDist then return true, v end
+		end
+	end
+	return false, nil
+end
+local function isNearFence(maxDist)
+	local pos = getFenceLocation()
+	if not pos then return false, nil end
+	local root = getRoot()
+	if root and (root.Position - pos).Magnitude <= maxDist then return true, pos end
+	local near, veh = getVehicleNear(pos, maxDist)
+	return near, pos
+end
+STATE.fmtMoney = fmtMoney
+STATE.getFenceInfo = getFenceInfo
+STATE.getFenceLocation = getFenceLocation
+STATE.getFenceTableCash = getFenceTableCash
+STATE.getGroundBags = getGroundBags
+STATE.bagMoney = bagMoney
+STATE.bagPos = bagPos
+STATE.getVehicleNear = getVehicleNear
+STATE.isNearFence = isNearFence
+STATE.invalidateFenceCache = function() fenceInfoAt, groundBagsAt = 0, 0 end
+
+local function drawStaticNode(s, c, root, font, pal, drawUsed, want)
+	if not lootAllowed(s.category) then return end
+	local px = s.pos or (s.part and s.part.Position)
+	if not px then return end
+	local d = root and (px - root.Position).Magnitude or 0
+	if d > OPTS.espMaxDist then return end
+	local vp, inFront = c:WorldToViewportPoint(px)
+	if not inFront or vp.Z <= 0 then return end
+	local k = "safec_" .. tostring(s.label) .. "_" .. (s.part and tostring(s.part:GetFullName()) or tostring(px))
+	drawUsed[k] = true
+	local vis = s.part and isTargetVisible({ char = nil }, s.part) or false
+	local col = lootNodeColor(vis)
+	setDraw(getDraw("LOOT", k, "Text"), {
+		Text = "[" .. s.label .. "] " .. math.floor(d) .. "m",
+		Position = Vector2.new(vp.X, vp.Y - 24),
+		Color = col, Size = 10, Font = font,
+		Outline = pal.outline, Center = true, Transparency = 0,
+	})
+	if want and s.model and s.part and (s.category == "safes" or s.category == "cargo" or s.category == "plots") then
+		local hl = lootChamHighlights[k]
+		if not hl or hl.Parent ~= s.model then
+			if hl then pcall(function() hl:Destroy() end) end
+			hl = Instance.new("Highlight")
+			hl.Name = "SoyHubSafeChams"
+			hl.Adornee = s.model
+			hl.FillTransparency = OPTS.lootChamTransparency or 0.45
+			hl.OutlineTransparency = 0.05
+			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			hl.Parent = s.model
+			lootChamHighlights[k] = hl
+			table.insert(STATE.featureDrawings, hl)
+		end
+		pcall(function()
+			hl.FillColor = col
+			hl.OutlineColor = col:Lerp(Color3.new(1, 1, 1), 0.35)
+			hl.FillTransparency = OPTS.lootChamTransparency or 0.45
+		end)
+		return k
+	end
+	return nil
+end
+
+local function updateLootChams(nodes, drawUsed, pal, font, c, root)
+	local want = OPTS.lootChams and (FEATURES["Item & Loot ESP"] and FEATURES["Item & Loot ESP"].active)
+	local candidates = {}
+	for _, s in ipairs(nodes) do
+		if s.category == "sites" and not (OPTS.espWorldPois or OPTS.lootFilter == "Palm City Sites") then continue end
+		if s.category == "sites" and OPTS.espFence and s.label == "THE FENCE" then continue end
+		local px = s.pos or (s.part and s.part.Position)
+		if px then
+			local d = root and (px - root.Position).Magnitude or 0
+			if d <= OPTS.espMaxDist then table.insert(candidates, { s = s, d = d }) end
+		end
+	end
+	table.sort(candidates, function(a, b) return a.d < b.d end)
+	local live, hlCount = {}, 0
+	for i, cand in ipairs(candidates) do
+		if i > 24 then break end
+		local k = drawStaticNode(cand.s, c, root, font, pal, drawUsed, want and hlCount < 12)
+		if k then live[k] = true hlCount += 1 end
 	end
 	for k, hl in pairs(lootChamHighlights) do
 		if not live[k] then
 			pcall(function() hl:Destroy() end)
 			lootChamHighlights[k] = nil
+		end
+	end
+end
+
+local function drawExtraWorldWaypoints(c, root, font, pal, used)
+	local function put(k, label, px, col, offset)
+		local d = root and (px - root.Position).Magnitude or 0
+		if d > OPTS.espMaxDist then return end
+		local vp, ok = c:WorldToViewportPoint(px)
+		if not ok or vp.Z <= 0 then return end
+		used[k] = true
+		setDraw(getDraw("LOOT", k, "Text"), {
+			Text = "[" .. label .. "] " .. math.floor(d) .. "m",
+			Position = Vector2.new(vp.X, vp.Y - (offset or 10)),
+			Color = col, Size = 10, Font = font,
+			Outline = pal.outline, Center = true, Transparency = 0.12,
+		})
+	end
+	if OPTS.espRobberySites and (OPTS.lootFilter == "All Loot" or OPTS.lootFilter == "Palm City Sites") then
+		local robberies = Workspace:FindFirstChild("Map")
+			and Workspace.Map:FindFirstChild("City_Systems")
+			and Workspace.Map.City_Systems:FindFirstChild("Robberies")
+		if robberies then
+			for _, m in ipairs(robberies:GetChildren()) do
+				local name, kind = m:GetAttribute("Name"), m:GetAttribute("Type")
+				if name then
+					local p = m:FindFirstChild("Center") or m:FindFirstChild("Room") or m:FindFirstChild("Exit")
+					if p and p:IsA("BasePart") then
+						put("site_" .. m.Name, string.upper(name) .. (kind and (" | " .. string.upper(kind)) or ""), p.Position,
+							lootNodeColor(isTargetVisible({ char = nil }, p)), 38)
+					end
+				end
+			end
+		end
+	end
+	if OPTS.espCargoWorld and (OPTS.lootFilter == "All Loot" or OPTS.lootFilter == "Cargo & Safes" or OPTS.lootFilter == "Plot Storage") then
+		for _, s in ipairs(getDrillableSafes()) do
+			if s.category == "cargo" or s.category == "plots" then
+				local px = s.pos or (s.part and s.part.Position)
+				if px then
+					put("cargo_" .. s.label .. "_" .. (s.part and tostring(s.part:GetFullName()) or tostring(px)),
+						s.label, px, OPTS.lootTextColor or Color3.fromRGB(255, 210, 90), 34)
+				end
+			end
+		end
+	end
+	if OPTS.espFence and (OPTS.lootFilter == "All Loot" or OPTS.lootFilter == "Palm City Sites") then
+		local fpos = getFenceLocation()
+		if fpos then
+			local info = getFenceInfo()
+			local tableCash, stackCount, stacks = getFenceTableCash()
+			local offer = tonumber(info.offer) or 0
+			local bag = tonumber(info.bag) or 0
+			local heat = tonumber(info.heat) or 0
+			local weight = tonumber(info.weight) or 0
+			local capacity = tonumber(info.capacity) or 24
+			local shown = math.max(tableCash, offer)
+			local d = root and (fpos - root.Position).Magnitude or 0
+			if d <= OPTS.espMaxDist then
+				local vp, ok = c:WorldToViewportPoint(fpos + Vector3.new(0, 6, 0))
+				if ok and vp.Z > 0 then
+					local col = lootNodeColor(isTargetVisible({ char = nil }, { Position = fpos }))
+					local lines = {
+						"[THE FENCE] " .. math.floor(d) .. "m",
+						"TABLE $" .. fmtMoney(shown) .. (stackCount > 0 and (" (" .. stackCount .. " STACKS)") or ""),
+						"TRUNK $" .. fmtMoney(bag) .. "  HEAT " .. math.floor(heat) .. "%",
+						"BAG " .. math.floor(weight) .. "/" .. capacity,
+					}
+					for li, txt in ipairs(lines) do
+						local k = "fence_" .. li
+						used[k] = true
+						setDraw(getDraw("LOOT", k, "Text"), {
+							Text = txt, Position = Vector2.new(vp.X, vp.Y - 46 - (li - 1) * 14),
+							Color = li == 2 and (OPTS.lootTextColor or Color3.fromRGB(255, 210, 90)) or (li == 1 and col or (OPTS.worldAccentColor or col)),
+							Size = 10, Font = font, Outline = pal.outline, Center = true, Transparency = 0,
+						})
+					end
+				end
+			end
+			for si, st in ipairs(stacks) do
+				if st.pos and stackCount > 1 then
+					put("fencestack_" .. si, "$" .. fmtMoney(st.amount), st.pos, OPTS.lootTextColor or Color3.fromRGB(255, 210, 90), 16)
+				end
+			end
 		end
 	end
 end
@@ -6224,16 +6575,32 @@ registerFeature("Item & Loot ESP", {
 		local idx, used = 0, {}
 		for _, obj in ipairs(Workspace:GetDescendants()) do
 			if obj:IsA("ProximityPrompt") and obj.Parent and obj.Parent:IsA("BasePart") then
+				local objTxt, actTxt = obj.ObjectText or "", obj.ActionText or ""
+				local txt = string.lower(objTxt .. " " .. actTxt)
+				local cat = isValuableText(txt) and "valuables" or "prompts"
+				if not lootAllowed(cat) then continue end
 				local d = root and (obj.Parent.Position - root.Position).Magnitude or 0
+				local hasAttr = obj.Parent:GetAttribute("Loot") ~= nil or obj:GetAttribute("Kind") ~= nil or obj:GetAttribute("Task") ~= nil
+				local meaningful = (objTxt ~= "" and objTxt ~= "Interact")
+					or (actTxt ~= "" and actTxt ~= "Interact" and (not actTxt:find("Needs ") or d <= 60))
+				if not hasAttr and not meaningful then continue end
 				if d <= OPTS.espMaxDist then
 					local vp, inFront = c:WorldToViewportPoint(obj.Parent.Position)
 					if inFront and vp.Z > 0 then
 						idx += 1
-						if idx > 45 then break end
+						if idx > 22 then break end
 						local k = "loot" .. idx
+						local vis = isTargetVisible({ char = nil }, obj.Parent)
+						local col = lootNodeColor(vis)
+						local lootAttr = tostring(obj.Parent:GetAttribute("Loot") or "")
+						local leftCount = tonumber(obj.Parent:GetAttribute("Left")) or 0
+						local label = (objTxt ~= "" and objTxt ~= "Interact") and objTxt
+							or (actTxt ~= "" and actTxt ~= "Interact" and actTxt)
+							or (lootAttr ~= "" and (lootAttr:gsub("(%l)(%u)", "%1 %2"):upper() .. (leftCount > 0 and (" x" .. leftCount) or "")))
+							or "LOOT"
 						setDraw(getDraw("LOOT", k, "Text"), {
-							Text = "[" .. (obj.ObjectText ~= "" and obj.ObjectText or obj.ActionText or "LOOT") .. "] " .. math.floor(d) .. "m",
-							Position = Vector2.new(vp.X, vp.Y - 10), Color = Color3.fromRGB(255, 210, 90),
+							Text = "[" .. label .. "] " .. math.floor(d) .. "m",
+							Position = Vector2.new(vp.X, vp.Y - 10), Color = cat == "valuables" and col or OPTS.lootTextColor,
 							Size = 10, Font = font, Outline = pal.outline, Center = true, Transparency = 0.12,
 						})
 						used[k] = true
@@ -6241,16 +6608,27 @@ registerFeature("Item & Loot ESP", {
 				end
 			end
 		end
-		updateLootChams(getDrillableSafes(), used)
+		updateLootChams(getDrillableSafes(), used, pal, font, c, root)
+		drawExtraWorldWaypoints(c, root, font, pal, used)
 		for k, d2 in pairs(drawPool()["LOOT"] or {}) do
 			if not used[k] then pcall(function() d2.Visible = false end) end
 		end
 	end,
 })
+visualLeft:Dropdown({
+	Name = "Loot Filter", Search = false, Multi = false, Required = true,
+	Options = STATE.lootFilterOptions, Default = 1,
+	Callback = function(v) OPTS.lootFilter = v end,
+}, "LootFilter")
+visualLeft:Toggle({ Name = "World POIs / Portal", Default = OPTS.espWorldPois, Callback = function(v) OPTS.espWorldPois = v end }, "EspWorldPois")
+visualLeft:Toggle({ Name = "Robbery Sites", Default = OPTS.espRobberySites, Callback = function(v) OPTS.espRobberySites = v end }, "EspRobberySites")
+visualLeft:Toggle({ Name = "Cargo / Plot Storage", Default = OPTS.espCargoWorld, Callback = function(v) OPTS.espCargoWorld = v end }, "EspCargoWorld")
+visualLeft:Toggle({ Name = "Fence ESP / Table Cash", Default = OPTS.espFence, Callback = function(v) OPTS.espFence = v end }, "EspFence")
 visualLeft:Toggle({
 	Name = "Safe / Loot Chams", Default = OPTS.lootChams,
 	Callback = function(v) OPTS.lootChams = v end,
 }, "LootChams")
+end)() -- end Palm City loot module
 
 registerFeature("Custom Crosshair & Hit Marker", {
 	name = "Crosshair", section = visualLeft, icon = ICON.aim,
@@ -6649,6 +7027,116 @@ registerFeature("Fake [ADMIN] Tag", {
 	end,
 })
 
+-- =========================
+-- TELEPORT / LIVE LOBBY FEED
+-- =========================
+makeHeader(trollRight, "teleport / live lobby")
+makeHint(trollRight, "live feed", "Everyone currently in the lobby. Left-click a row to teleport to them, right-click to bring them to you.")
+trollRight:Dropdown({
+	Name = "Teleport To", Search = true, Multi = false, Required = true,
+	Options = trollNames, Default = 1,
+	Callback = function(v) OPTS.tpTarget = v end,
+}, "TrollTeleportTo")
+trollRight:Button({
+	Name = "Teleport to Target",
+	Callback = function()
+		local myRoot = getRoot()
+		local targetRoot = getTrollRoot()
+		if myRoot and targetRoot then
+			pcall(function() myRoot.CFrame = targetRoot.CFrame * CFrame.new(0, 2.5, 4) end)
+		end
+	end,
+}, "TrollTeleportBtn")
+trollRight:Toggle({
+	Name = "Live Lobby Feed", Default = true,
+	Callback = function(v) OPTS.trollLiveFeed = v end,
+}, "TrollLiveFeed")
+OPTS.trollLiveFeed = true
+
+local trollSectionFrame
+pcall(function()
+	local v = debug.getupvalue(trollRight.Toggle, 1)
+	if typeof(v) == "Instance" and v:IsA("GuiObject") then trollSectionFrame = v end
+end)
+local feedFrame, feedList, feedRows = nil, nil, {}
+if trollSectionFrame then
+	feedFrame = Instance.new("ScrollingFrame")
+	feedFrame.Name = "SoyHubLobbyFeed"
+	feedFrame.Size = UDim2.new(1, -4, 0, 176)
+	feedFrame.BackgroundTransparency = 1
+	feedFrame.BorderSizePixel = 0
+	feedFrame.ScrollBarThickness = 3
+	feedFrame.CanvasSize = UDim2.new()
+	feedFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	feedFrame.AutomaticSize = Enum.AutomaticSize.None
+	local feedLayout = Instance.new("UIListLayout")
+	feedLayout.Padding = UDim.new(0, 4)
+	feedLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	feedLayout.Parent = feedFrame
+	local feedPad = Instance.new("UIPadding")
+	feedPad.PaddingLeft = UDim.new(0, 2)
+	feedPad.PaddingRight = UDim.new(0, 2)
+	feedPad.PaddingTop = UDim.new(0, 4)
+	feedPad.Parent = feedFrame
+	feedList = feedFrame
+	feedFrame.Parent = trollSectionFrame
+	registerCleanup(function() if feedFrame then feedFrame:Destroy() end end)
+end
+local function makeFeedRow(p)
+	local btn = Instance.new("TextButton")
+	btn.Name = "Feed_" .. tostring(p.UserId)
+	btn.Size = UDim2.new(1, -2, 0, 26)
+	btn.BackgroundColor3 = Color3.fromRGB(28, 30, 34)
+	btn.BackgroundTransparency = 0.2
+	btn.BorderSizePixel = 0
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.TextSize = 12
+	btn.Font = getUIFont(appearance.uiFont)
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 4)
+	corner.Parent = btn
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, 8)
+	pad.PaddingRight = UDim.new(0, 6)
+	pad.Parent = btn
+	btn.MouseButton1Click:Connect(function()
+		local myRoot, targetRoot = getRoot(), p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+		if myRoot and targetRoot then pcall(function() myRoot.CFrame = targetRoot.CFrame * CFrame.new(0, 2.5, 4) end) end
+	end)
+	btn.MouseButton2Click:Connect(function()
+		local myRoot, targetRoot = getRoot(), p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+		if myRoot and targetRoot then pcall(function() targetRoot.CFrame = myRoot.CFrame * CFrame.new(0, 2.5, 4) end) end
+	end)
+	return btn
+end
+local feedConn = game:GetService("RunService").Heartbeat:Connect(function()
+	if not OPTS.trollLiveFeed or activeTabName ~= "Troll" or not feedList or not feedList.Parent then return end
+	local now = os.clock()
+	if now - (STATE.lastFeedRefresh or 0) < 0.5 then return end
+	STATE.lastFeedRefresh = now
+	local myRoot = getRoot()
+	local active = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		active[p.UserId] = true
+		local row = feedRows[p.UserId]
+		if not row or row.Parent ~= feedList then
+			row = makeFeedRow(p)
+			row.Parent = feedList
+			feedRows[p.UserId] = row
+		end
+		local tr = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+		local dist = (myRoot and tr) and math.floor((tr.Position - myRoot.Position).Magnitude) or -1
+		local team = tostring(p:GetAttribute("Team") or "")
+		local tag = p == LocalPlayer and " [YOU]" or ""
+		row.Text = p.Name .. tag .. "  |  " .. (team ~= "" and team or "?") .. "  |  " .. dist .. "m  (TP / Bring)"
+	end
+	for uid, row in pairs(feedRows) do
+		if not active[uid] then row:Destroy() feedRows[uid] = nil end
+	end
+end)
+registerCleanup(feedConn)
+
 end
 
 do
@@ -6924,6 +7412,19 @@ registerFeature("Instant Interact", {
 	end,
 })
 
+local ROB_ACTION_WORDS = {
+	"drill", "rob", "loot", "steal", "grab", "bag", "crack", "smash", "cut", "hack",
+	"pick", "pull", "scoop", "empty", "take", "plant", "blow", "breach", "search", "shake", "open",
+}
+local function isRobPrompt(obj)
+	if not obj or not obj.Enabled then return false end
+	local txt = string.lower((obj.ActionText or "") .. " " .. (obj.ObjectText or "") .. " " .. (obj.Name or ""))
+	local p = obj.Parent
+	local lootAttr = p and p:GetAttribute("Loot")
+	if lootAttr or obj:GetAttribute("Kind") == "Robbery" then return true end
+	for _, w in ipairs(ROB_ACTION_WORDS) do if txt:find(w, 1, true) then return true end end
+	return false
+end
 registerFeature("Auto-Rob / Auto-Drill", {
 	name = "Auto-Rob", section = miscLeft, icon = ICON.auto,
 	mode = "Toggle",
@@ -6932,16 +7433,88 @@ registerFeature("Auto-Rob / Auto-Drill", {
 		if now - (OPTS.lastAutoRob or 0) < 0.25 then return end
 		OPTS.lastAutoRob = now
 		local root = getRoot()
+		if not root then return end
+		local CS = game:GetService("CollectionService")
+		local prompts = {}
+		for _, inst in ipairs(CS:GetTagged("LootPoint")) do
+			local pr = inst:FindFirstChildOfClass("ProximityPrompt") or inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+			if pr then table.insert(prompts, pr) end
+		end
 		for _, obj in ipairs(Workspace:GetDescendants()) do
-			if obj:IsA("ProximityPrompt") and obj.Enabled then
-				local txt = string.lower((obj.ActionText or "") .. " " .. (obj.ObjectText or "") .. " " .. (obj.Name or ""))
-				if string.find(txt, "drill") or string.find(txt, "rob") or string.find(txt, "open") or string.find(txt, "loot") or string.find(txt, "steal") or string.find(txt, "grab") then
-					local p = obj.Parent
-					local d = (p and p:IsA("BasePart") and root) and (p.Position - root.Position).Magnitude or 999
-					if d <= (obj.MaxActivationDistance + 8) then
-						pcall(function() fireproximityprompt(obj, 0) end)
+			if obj:IsA("ProximityPrompt") then table.insert(prompts, obj) end
+		end
+		local seen = {}
+		for _, obj in ipairs(prompts) do
+			if not seen[obj] and isRobPrompt(obj) then
+				seen[obj] = true
+				local p = obj.Parent
+				local d = (p and p:IsA("BasePart") and root) and (p.Position - root.Position).Magnitude or 999
+				if d <= (obj.MaxActivationDistance + 8) then
+					pcall(function() fireproximityprompt(obj, 0) end)
+				end
+			end
+		end
+	end,
+})
+
+-- Confirmed server-side travel bypass in Palm City: Team.ToHQ() teleports anywhere with
+-- no cooldown, and Player.Respawn() clears jail/downed state (with a short cooldown).
+registerFeature("Anti-Jail / HQ Escape", {
+	name = "Anti-Jail / HQ Warp", section = miscLeft, icon = ICON.auto,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (OPTS.lastEscape or 0) < 1.5 then return end
+		OPTS.lastEscape = now
+		local jailed = LocalPlayer:GetAttribute("Jailed") == true
+			or (tonumber(LocalPlayer:GetAttribute("JailUntil")) or 0) > os.time()
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		local downed = hum and hum.Health <= 0 or false
+		if jailed or downed then
+			if jailed then pcall(function() GAME_HOOKS.netInvoke("Player.Respawn") end) end
+			pcall(function() GAME_HOOKS.netInvoke("Team.ToHQ") end)
+		end
+	end,
+})
+
+registerFeature("Auto Criminal Team", {
+	name = "Auto Criminal", section = miscLeft, icon = ICON.auto,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (OPTS.lastTeamJoin or 0) < 3 then return end
+		OPTS.lastTeamJoin = now
+		if LocalPlayer:GetAttribute("Team") ~= "Criminals" then
+			GAME_HOOKS.netInvoke("Team.Join", "Criminals")
+		end
+	end,
+})
+
+registerFeature("Auto-Start Robbery", {
+	name = "Auto Start Heist", section = miscLeft, icon = ICON.auto,
+	mode = "Toggle",
+	tick = function(dt, f)
+		local now = os.clock()
+		if now - (OPTS.lastStartHeist or 0) < 1.2 then return end
+		OPTS.lastStartHeist = now
+		local root = getRoot()
+		if not root or LocalPlayer:GetAttribute("Team") ~= "Criminals" then return end
+		local robberies = Workspace:FindFirstChild("Map")
+			and Workspace.Map:FindFirstChild("City_Systems")
+			and Workspace.Map.City_Systems:FindFirstChild("Robberies")
+		if not robberies then return end
+		for _, site in ipairs(robberies:GetChildren()) do
+			local center = site:FindFirstChild("Center") or site:FindFirstChild("Room")
+			if center and center:IsA("BasePart") and (center.Position - root.Position).Magnitude <= 42 then
+				for _, obj in ipairs(Workspace:GetDescendants()) do
+					if obj:IsA("ProximityPrompt") and obj.Enabled and obj:GetAttribute("Kind") == "Robbery" then
+						local p = obj.Parent
+						if p and p:IsA("BasePart") and (p.Position - root.Position).Magnitude <= (obj.MaxActivationDistance + 10) then
+							pcall(function() fireproximityprompt(obj, 0) end)
+						end
 					end
 				end
+				break
 			end
 		end
 	end,
@@ -6956,25 +7529,92 @@ registerFeature("Remote Loot / Vacuum", {
 		OPTS.lastVacuum = now
 		local root = getRoot()
 		if not root then return end
+		-- Server exposes ground bags (including divided fence cash stacks) via Inv.Ground
+		for _, b in ipairs(STATE.getGroundBags()) do
+			local id = b.Id or b.BagId or b.Uid
+			local pos = STATE.bagPos(b)
+			local nearPlayer = pos and (pos - root.Position).Magnitude <= 35
+			local nearCar = pos and select(1, STATE.getVehicleNear(pos, 35)) or false
+			if id and (nearPlayer or nearCar) then
+				pcall(function() GAME_HOOKS.netInvoke("Inv.TakeAll", id) end)
+			end
+		end
+		local CS = game:GetService("CollectionService")
+		local prompts = {}
+		for _, tag in ipairs({ "DroppedBag", "LootPoint" }) do
+			for _, inst in ipairs(CS:GetTagged(tag)) do
+				local pr = inst:FindFirstChildOfClass("ProximityPrompt") or inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+				if pr then table.insert(prompts, pr) end
+			end
+		end
 		for _, obj in ipairs(Workspace:GetDescendants()) do
-			if obj:IsA("BasePart") and (obj.Name:lower():find("cash") or obj.Name:lower():find("money")) then
-				if (obj.Position - root.Position).Magnitude < 35 then
-					pcall(function() obj.CFrame = CFrame.new(root.Position) end)
+			if obj:IsA("ProximityPrompt") then table.insert(prompts, obj) end
+		end
+		local seen = {}
+		for _, obj in ipairs(prompts) do
+			if not seen[obj] and obj.Enabled then
+				seen[obj] = true
+				local kind = string.lower(tostring(obj:GetAttribute("Kind") or ""))
+				local task = string.lower(tostring(obj:GetAttribute("Task") or ""))
+				local txt = string.lower((obj.ActionText or "") .. " " .. (obj.ObjectText or ""))
+				if kind == "loot" or kind == "cargo" or task == "grab" or txt:find("pick up") or txt:find("take") then
+					local p = obj.Parent
+					if p and p:IsA("BasePart") and (p.Position - root.Position).Magnitude < 32 then
+						pcall(function() fireproximityprompt(obj, 0) end)
+					end
 				end
 			end
 		end
 	end,
 })
 
+local function grabFenceTableCash()
+	local fpos = STATE.getFenceLocation()
+	local root = getRoot()
+	for _, b in ipairs(STATE.getGroundBags()) do
+		local id = b.Id or b.BagId or b.Uid
+		local pos = STATE.bagPos(b)
+		if id and (not fpos or not pos or (pos - fpos).Magnitude <= 45) then
+			pcall(function() GAME_HOOKS.netInvoke("Inv.TakeAll", id) end)
+		end
+	end
+	local CS = game:GetService("CollectionService")
+	for _, inst in ipairs(CS:GetTagged("DroppedBag")) do
+		local pr = inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+		local p = pr and pr.Parent
+		if pr and pr.Enabled and p and p:IsA("BasePart") and root
+			and (p.Position - root.Position).Magnitude <= 32 then
+			pcall(function() fireproximityprompt(pr, 0) end)
+		end
+	end
+end
+STATE.grabFenceTableCash = grabFenceTableCash
+
 registerFeature("Auto-Sell / Remote Fence", {
 	name = "Auto-Sell", section = miscLeft, icon = ICON.money,
 	mode = "Toggle",
 	tick = function(dt, f)
 		local now = os.clock()
-		if now - (OPTS.lastSell or 0) < 1.0 then return end
+		if now - (OPTS.lastSell or 0) < 1.5 then return end
 		OPTS.lastSell = now
-		if GAME_HOOKS.actionRemote then pcall(function() GAME_HOOKS.netInvoke("Fence.SellRemote") end) end
+		local info = STATE.getFenceInfo()
+		local bag = tonumber(info.bag) or 0
+		local offer = tonumber(info.offer) or 0
+		local near = STATE.isNearFence(45)
+		if near then
+			local tableCash = STATE.getFenceTableCash()
+			if tableCash > 0 then grabFenceTableCash() end
+			if (bag > 0 or offer > 0) and now - (OPTS.lastFenceSell or 0) >= 2.0 then
+				OPTS.lastFenceSell = now
+				local res = GAME_HOOKS.netInvoke("Fence.Sell")
+				if type(res) == "table" and res.ok then
+					STATE.invalidateFenceCache()
+					if res.table then task.delay(1.0, grabFenceTableCash) end
+				end
+			end
+		end
 		local root = getRoot()
+		if not root then return end
 		for _, obj in ipairs(Workspace:GetDescendants()) do
 			if obj:IsA("ProximityPrompt") and obj.Enabled then
 				local txt = string.lower((obj.ActionText or "") .. " " .. (obj.ObjectText or "") .. " " .. (obj.Name or ""))
@@ -6990,22 +7630,49 @@ registerFeature("Auto-Sell / Remote Fence", {
 	end,
 })
 
+-- ROB RUNNERS sets Client.AFK = true after 150s without UserInputService.InputBegan.
+-- Stay awake from injection even with the menu open: direct Client.AFK=false plus
+-- harmless synthetic Alt taps, running independently of the Anti-AFK switch.
+STATE.keepAwake = function()
+	pcall(function()
+		if GAME_HOOKS.actionRemote then GAME_HOOKS.netInvoke("Client.AFK", false) end
+		if type(keypress) == "function" and type(keyrelease) == "function" then
+			keypress(0x12)
+			task.wait(0.03)
+			keyrelease(0x12)
+		end
+	end)
+end
+STATE.keepAwake()
+STATE.antiAfkLoop = game:GetService("RunService").Heartbeat:Connect(function()
+	local now = os.clock()
+	if now - (STATE.lastKeepAwake or 0) < 12 then return end
+	STATE.lastKeepAwake = now
+	if LocalPlayer:GetAttribute("AFK") == true then
+		pcall(function() GAME_HOOKS.netInvoke("Client.AFK", false) end)
+	end
+	STATE.keepAwake()
+end)
+
 registerFeature("Anti-AFK", {
 	name = "Anti-AFK", section = miscLeft, icon = ICON.afk,
-	mode = "Toggle",
+	mode = "Toggle", default = true,
 	tick = function(dt, f)
 		local now = os.clock()
-		if now - afkLast < 25 then return end
+		if now - afkLast < 12 then return end
 		afkLast = now
-		pcall(function()
-			keypress(0x42)
-			task.wait(0.05)
-			keyrelease(0x42)
-		end)
+		STATE.keepAwake()
 	end,
 })
 
 makeHeader(miscRight, "tools & servers")
+
+miscRight:Button({
+	Name = "HQ Warp (Instant)",
+	Callback = function()
+		pcall(function() GAME_HOOKS.netInvoke("Team.ToHQ") end)
+	end,
+}, "HQWarp")
 
 miscRight:Button({
 	Name = "Server Hop",
@@ -7437,7 +8104,17 @@ wrapFeature("Auto-Sell / Remote Fence", nil, function()
 	local now = os.clock()
 	if now - (OPTS.lastSell or 0) < 2 then return end
 	OPTS.lastSell = now
-	if GAME_HOOKS.actionRemote then GAME_HOOKS.netInvoke("Fence.SellRemote") end
+	if not STATE.isNearFence(45) then return end
+	local info = STATE.getFenceInfo()
+	if (tonumber(info.bag) or 0) <= 0 and (tonumber(info.offer) or 0) <= 0 then
+		if STATE.getFenceTableCash() > 0 then grabFenceTableCash() end
+		return
+	end
+	local res = GAME_HOOKS.netInvoke("Fence.Sell")
+	if type(res) == "table" and res.ok then
+		STATE.invalidateFenceCache()
+		if res.table then task.delay(1.0, grabFenceTableCash) end
+	end
 end)
 
 wrapFeature("Remote Loot / Vacuum", nil, function()
@@ -7446,14 +8123,23 @@ wrapFeature("Remote Loot / Vacuum", nil, function()
 	OPTS.lastVacuum = now
 	local root = getRoot()
 	if not root then return end
-	if GAME_HOOKS.actionRemote then GAME_HOOKS.netInvoke("Inv.Ground") end
+	local CS = game:GetService("CollectionService")
+	for _, tag in ipairs({ "DroppedBag", "LootPoint" }) do
+		for _, inst in ipairs(CS:GetTagged(tag)) do
+			local pr = inst:FindFirstChildOfClass("ProximityPrompt") or inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+			local p = pr and pr.Parent
+			if pr and pr.Enabled and p and p:IsA("BasePart") and (p.Position - root.Position).Magnitude < 32 then
+				pcall(function() fireproximityprompt(pr, 0) end)
+			end
+		end
+	end
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("ProximityPrompt") and obj.Enabled then
 			local kind = string.lower(tostring(obj:GetAttribute("Kind") or ""))
 			local task = string.lower(tostring(obj:GetAttribute("Task") or ""))
 			if (kind == "loot" or kind == "cargo" or task == "grab") and obj.Parent and obj.Parent:IsA("BasePart") then
 				if (obj.Parent.Position - root.Position).Magnitude < 30 then
-					pcall(function() fireproximityprompt(obj) end)
+					pcall(function() fireproximityprompt(obj, 0) end)
 				end
 			end
 		end
@@ -7836,72 +8522,7 @@ end)
 
 end
 
--- Intro splash (sharp, terminal)
-task.spawn(function()
-	local base = getBase()
-	for _ = 1, 20 do
-		if base then break end
-		task.wait(0.1)
-		base = getBase()
-	end
-	if not base or STATE.splashDone then return end
-	STATE.splashDone = true
-
-	local splash = Instance.new("Frame")
-	splash.Name = "SoyHubIntro"
-	splash.Size = UDim2.fromScale(1, 1)
-	pcall(function() splash.BackgroundColor3 = Color3.fromRGB(8, 10, 12) end)
-	splash.BackgroundTransparency = 0
-	splash.BorderSizePixel = 0
-	splash.ZIndex = 100
-	splash.Parent = base
-	STATE.intro = splash
-
-	local line = Instance.new("Frame")
-	line.AnchorPoint = Vector2.new(0.5, 0.5)
-	line.Position = UDim2.fromScale(0.5, 0.58)
-	line.Size = UDim2.new(0, 220, 0, 2)
-	pcall(function() line.BackgroundColor3 = appearance.accent or Color3.fromRGB(92,255,138) end)
-	line.BorderSizePixel = 0
-	line.ZIndex = 101
-	line.Parent = splash
-
-	local fill = Instance.new("Frame")
-	fill.Size = UDim2.fromScale(0, 1)
-	pcall(function() fill.BackgroundColor3 = Color3.fromRGB(255, 255, 255) end)
-	fill.BorderSizePixel = 0
-	fill.ZIndex = 102
-	fill.Parent = line
-
-	local title = Instance.new("TextLabel")
-	title.BackgroundTransparency = 1
-	title.AnchorPoint = Vector2.new(0.5, 0.5)
-	title.Position = UDim2.fromScale(0.5, 0.45)
-	title.Size = UDim2.new(1, 0, 0, 44)
-	title.Font = Enum.Font.Code
-	title.Text = "SOYHUB // UNIVERSAL"
-	title.TextSize = 28
-	title.TextColor3 = appearance.accent or Color3.fromRGB(92,255,138)
-	title.ZIndex = 101
-	title.Parent = splash
-
-	local sub = Instance.new("TextLabel")
-	sub.BackgroundTransparency = 1
-	sub.AnchorPoint = Vector2.new(0.5, 0.5)
-	sub.Position = UDim2.fromScale(0.5, 0.52)
-	sub.Size = UDim2.new(1, 0, 0, 20)
-	sub.Font = Enum.Font.Code
-	sub.Text = "> loading modules..."
-	sub.TextSize = 13
-	sub.TextColor3 = Color3.fromRGB(200, 210, 225)
-	sub.ZIndex = 101
-	sub.Parent = splash
-
-	TweenService:Create(fill, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), {Size = UDim2.fromScale(1, 1)}):Play()
-	task.wait(1.0)
-	if splash and splash.Parent then splash:Destroy() end
-	if STATE.intro == splash then STATE.intro = nil end
-end)
+-- No intro splash: opening the MacLib menu right after the game picker is instant (no black flash).
 
 Window:Notify({
 	Title = "SOYHUB",
