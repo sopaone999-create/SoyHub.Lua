@@ -2035,6 +2035,11 @@ local function styleObject(obj, base)
 	if not obj then return end
 	if obj.Name == "SoyHubModeMenu" or obj.Name == "SoyHubModeLink" or obj:FindFirstAncestor("SoyHubModeMenu") then return end
 	if obj:GetAttribute("SoyHubDeco") == true then return end
+	if obj.Name == "SectionTabSwitchers" or isInside(obj, "SectionTabSwitchers")
+		or obj.Name == "SoyHubTabIndicator" or obj:FindFirstAncestor("SoyHubTabIndicator") then
+		-- Sidebar tabs + sliding glow indicator are styled by STATE.tabKit.
+		return
+	end
 	if obj.Name == "SoyHubBrandS" or obj.Name:sub(1, 18) == "SoyHubBrandSStroke"
 		or obj.Name == "SoyHubMiniS" or obj.Name:sub(1, 17) == "SoyHubMiniSStroke" then
 		if obj.Name == "SoyHubBrandSBlock" then
@@ -3141,6 +3146,7 @@ local function applyAppearance()
 		end
 		normalizeElementLayout(base)
 		normalizeSpacing(base)
+		if STATE.tabKit and STATE.tabKit.sync then pcall(STATE.tabKit.sync, activeTabName, false) end
 	end
 
 	local glow = ensureGlow()
@@ -11704,6 +11710,7 @@ local function bindTabSignals()
 		if activeTabName == name then return end
 		STATE.closeModeMenu()
 		activeTabName = name
+		STATE.activeTabName = name
 		if macTabs and content then
 			for _, info in pairs(macTabs) do
 				if info.tabContent then pcall(function() info.tabContent.Parent = nil end) end
@@ -11718,7 +11725,7 @@ local function bindTabSignals()
 				end
 			end
 		end
-		refreshTabHighlight()
+		refreshTabHighlight(true)
 		if name == "Settings" and STATE.refreshConfigList then pcall(STATE.refreshConfigList) end
 	end
 	STATE.selectTab = switchTab
@@ -11751,6 +11758,16 @@ local function bindTabSignals()
 					end
 				end)
 				table.insert(STATE.tabConns, tab.MouseButton1Click:Connect(handler))
+				local enterConn = tab.MouseEnter:Connect(function()
+					tab:SetAttribute("SoyHubTabHover", true)
+					if STATE.tabKit then pcall(STATE.tabKit.hover, tab) end
+				end)
+				local leaveConn = tab.MouseLeave:Connect(function()
+					tab:SetAttribute("SoyHubTabHover", false)
+					if STATE.tabKit then pcall(STATE.tabKit.hover, tab) end
+				end)
+				table.insert(STATE.tabConns, enterConn)
+				table.insert(STATE.tabConns, leaveConn)
 			end
 		end
 	end
@@ -11945,6 +11962,7 @@ STATE.applyAppearance = applyAppearance
 STATE.closeModeMenu = closeModeMenu
 tabs.Menu:Select()
 activeTabName = "Menu"
+STATE.activeTabName = "Menu"
 bindTabSignals()
 if STATE.buildNamedConfigUI then
 	local okCfg, errCfg = pcall(STATE.buildNamedConfigUI)
@@ -11964,9 +11982,15 @@ buildBackground(appearance.background or "Grid")
 buildAmbient()
 if STATE.autoLoadConfig then pcall(STATE.autoLoadConfig) end
 -- MacLib's initial `tabs.Menu:Select()` starts 0.15s transparency tweens that reset the
--- sidebar rows to its built-in 0.98/1 values. Re-apply our active-tab highlight once it settles.
+-- sidebar rows to its built-in 0.98/1 values. Re-apply our clean tab paint once it settles,
+-- then let the glowing outline animate in at the opened tab (gliding from the previous tab
+-- when the script was re-run while another tab was open).
 task.delay(0.22, function()
-	pcall(refreshTabHighlight)
+	if STATE.tabKit and STATE.tabKit.playIntro then
+		pcall(STATE.tabKit.playIntro)
+	else
+		pcall(refreshTabHighlight)
+	end
 end)
 
 
