@@ -1446,6 +1446,7 @@ local function styleObject(obj, base)
 	appearance.input = appearance.input or Color3.fromRGB(16,30,22)
 	if not obj then return end
 	if obj.Name == "SoyHubModeMenu" or obj.Name == "SoyHubModeLink" or obj:FindFirstAncestor("SoyHubModeMenu") then return end
+	if obj:GetAttribute("SoyHubDeco") == true then return end
 	if obj.Name == "SoyHubBrandS" or obj.Name:sub(1, 18) == "SoyHubBrandSStroke"
 		or obj.Name == "SoyHubMiniS" or obj.Name:sub(1, 17) == "SoyHubMiniSStroke" then
 		if obj.Name == "SoyHubBrandSBlock" then
@@ -1494,22 +1495,10 @@ local function styleObject(obj, base)
 		setIfChanged(obj, "Position", UDim2.new(1, -8, 0.5, 0))
 	end
 	if obj:IsA("ImageButton") and obj.Name == "Toggle" and obj.Parent and obj.Parent.Name == "Toggle" then
-		for _, c in ipairs(obj:GetChildren()) do
-			if c:IsA("UICorner") then pcall(function() c:Destroy() end) end
-		end
-		setIfChanged(obj, "Image", "")
-		setIfChanged(obj, "AnchorPoint", Vector2.new(1, 0.5))
-		setIfChanged(obj, "Position", UDim2.new(1, -8, 0.5, 0))
-		setIfChanged(obj, "Size", UDim2.fromOffset(26, 16))
 		paintSwitch(obj)
 		return
 	end
 	if obj:IsA("ImageLabel") and obj.Name == "TogglerHead" then
-		for _, c in ipairs(obj:GetChildren()) do
-			if c:IsA("UICorner") then pcall(function() c:Destroy() end) end
-		end
-		setIfChanged(obj, "Image", "")
-		setIfChanged(obj, "Size", UDim2.fromOffset(10, 10))
 		paintSwitch(obj.Parent)
 		return
 	end
@@ -1561,6 +1550,15 @@ local function styleObject(obj, base)
 		if obj.Name == "TabImage" then
 			setIfChanged(obj, "ImageTransparency", 1)
 		end
+	end
+
+	if obj:IsA("Frame") and obj.Name == "Dropdown" then
+		dressDropdownWidget(obj)
+		return
+	end
+	if obj:IsA("TextButton") and obj.Name == "Option" then
+		dressDropdownOption(obj)
+		return
 	end
 
 	if not obj:IsA("GuiObject") then return end
