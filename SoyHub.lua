@@ -6300,6 +6300,7 @@ registerFeature("Damage Defense", {
 	name = "Damage Defense", section = combatLeft, icon = ICON.norecoil,
 	mode = "Toggle", tick = defenseTick,
 })
+end
 
 registerFeature("Auto Kill", {
 	name = "Auto Kill", section = combatLeft, icon = ICON.kill,
