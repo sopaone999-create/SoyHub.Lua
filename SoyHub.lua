@@ -2712,6 +2712,169 @@ STATE.applyUIPreset = applyUIPreset
 local menuLeft = tabs.Menu:Section({ Side = "Left" })
 local menuRight = tabs.Menu:Section({ Side = "Right" })
 
+-- =========================
+-- Global menu color palette (Menu tab) + temporary Logo Shop
+-- =========================
+-- Default load is still pure Hacker Green: nothing here changes appearance
+-- unless a swatch / logo preset is clicked, and both persist in saved configs.
+local GLOBAL_COLOR_PALETTE = {
+	{ name = "Green", accent = Color3.fromRGB(92, 255, 138) },
+	{ name = "Lime", accent = Color3.fromRGB(178, 255, 92) },
+	{ name = "Mint", accent = Color3.fromRGB(92, 255, 198) },
+	{ name = "Aqua", accent = Color3.fromRGB(92, 242, 255) },
+	{ name = "Cyan", accent = Color3.fromRGB(92, 196, 255) },
+	{ name = "Sky", accent = Color3.fromRGB(92, 150, 255) },
+	{ name = "Blue", accent = Color3.fromRGB(107, 140, 255) },
+	{ name = "Indigo", accent = Color3.fromRGB(138, 107, 255) },
+	{ name = "Violet", accent = Color3.fromRGB(176, 107, 255) },
+	{ name = "Purple", accent = Color3.fromRGB(214, 107, 255) },
+	{ name = "Magenta", accent = Color3.fromRGB(255, 92, 242) },
+	{ name = "Pink", accent = Color3.fromRGB(255, 92, 190) },
+	{ name = "Rose", accent = Color3.fromRGB(255, 92, 138) },
+	{ name = "Coral", accent = Color3.fromRGB(255, 120, 107) },
+	{ name = "Orange", accent = Color3.fromRGB(255, 158, 92) },
+	{ name = "Amber", accent = Color3.fromRGB(255, 205, 92) },
+}
+local function paletteSurfaces(entry)
+	local a = entry.accent
+	if entry.name == "Green" then
+		return {
+			accent = a, base = Color3.fromRGB(6, 10, 8), sidebar = Color3.fromRGB(8, 14, 11),
+			content = Color3.fromRGB(5, 9, 7), section = Color3.fromRGB(12, 22, 16), input = Color3.fromRGB(16, 30, 22),
+			text = Color3.fromRGB(220, 255, 228), dim = Color3.fromRGB(110, 170, 130),
+			gradient = true, gradB = Color3.fromRGB(10, 28, 18),
+		}
+	end
+	local h, s = Color3.toHSV(a)
+	local sat = math.clamp(s * 0.68, 0.22, 0.72)
+	return {
+		accent = a,
+		base = Color3.fromHSV(h, sat, 0.042),
+		sidebar = Color3.fromHSV(h, sat, 0.058),
+		content = Color3.fromHSV(h, sat, 0.036),
+		section = Color3.fromHSV(h, sat, 0.090),
+		input = Color3.fromHSV(h, sat, 0.125),
+		text = a:Lerp(Color3.new(1, 1, 1), 0.76),
+		dim = Color3.fromHSV(h, 0.34, 0.66),
+		gradient = true,
+		gradB = Color3.fromHSV(h, math.min(0.72, sat + 0.2), 0.11),
+	}
+end
+local paletteUI = { swatches = {} }
+
+local function applyGlobalPalette(entry)
+	if not entry then return end
+	pushUndo("global color: " .. entry.name)
+	local c = paletteSurfaces(entry)
+	appearance.accent = c.accent
+	appearance.base = c.base
+	appearance.sidebar = c.sidebar
+	appearance.content = c.content
+	appearance.section = c.section
+	appearance.input = c.input
+	appearance.text = c.text
+	appearance.dim = c.dim
+	appearance.gradient = c.gradient
+	appearance.gradB = c.gradB
+	applyAppearance()
+	buildBackground(appearance.background or "Grid")
+	buildAmbient()
+	if STATE.styleConfigUI then pcall(STATE.styleConfigUI) end
+	Window:Notify({ Title = "SOYHUB", Description = "menu color: " .. entry.name, Lifetime = 2 })
+end
+STATE.globalPalette = GLOBAL_COLOR_PALETTE
+STATE.applyGlobalPalette = applyGlobalPalette
+
+menuRight:Header({ Text = "global color" })
+menuRight:Paragraph({ Header = "menu palette", Body = "Click any rainbow swatch to recolor the whole menu. Hacker Green loads by default." })
+do
+	local host = Instance.new("Frame")
+	host.Name = "SoyHubGlobalPalette"
+	host.BackgroundTransparency = 1
+	host.BorderSizePixel = 0
+	host.ClipsDescendants = false
+	host.Size = UDim2.new(1, 0, 0, 126)
+	host.ZIndex = 5
+	local sectionFrame
+	pcall(function()
+		local v = debug.getupvalue(menuRight.Toggle, 1)
+		if typeof(v) == "Instance" and v:IsA("GuiObject") then sectionFrame = v end
+	end)
+	host.Parent = sectionFrame or getBase()
+	local grid = Instance.new("UIGridLayout")
+	grid.Name = "SoyHubPaletteGrid"
+	grid.CellSize = UDim2.new(0.25, -4, 0, 27)
+	grid.CellPadding = UDim2.new(0, 5, 0, 6)
+	grid.SortOrder = Enum.SortOrder.LayoutOrder
+	grid.HorizontalAlignment = Enum.HorizontalAlignment.Left
+	grid.VerticalAlignment = Enum.VerticalAlignment.Top
+	grid.Parent = host
+	paletteUI.host = host
+	paletteUI.grid = grid
+	for i, entry in ipairs(GLOBAL_COLOR_PALETTE) do
+		local btn = Instance.new("TextButton")
+		btn.Name = "Palette_" .. entry.name
+		btn.LayoutOrder = i
+		btn.Size = UDim2.new(1, 0, 1, 0)
+		btn.BackgroundColor3 = entry.accent
+		btn.BorderSizePixel = 0
+		btn.AutoButtonColor = false
+		btn.Text = entry.name
+		btn.TextSize = 10
+		btn.Font = getUIFont(appearance.uiFont)
+		btn.TextWrapped = false
+		btn.TextTruncate = Enum.TextTruncate.None
+		btn.ZIndex = 6
+		btn.Parent = host
+		local stroke = Instance.new("UIStroke")
+		stroke.Name = "PaletteStroke"
+		stroke.Thickness = 1
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		stroke.Parent = btn
+		paletteUI.swatches[#paletteUI.swatches + 1] = { btn = btn, stroke = stroke, entry = entry }
+		btn.MouseButton1Click:Connect(function() applyGlobalPalette(entry) end)
+	end
+end
+STATE.styleGlobalPalette = function()
+	if not paletteUI.host or not paletteUI.host.Parent then return end
+	local accent = appearance.accent or Color3.fromRGB(92, 255, 138)
+	local sec = appearance.section or Color3.fromRGB(12, 22, 16)
+	local font = getUIFont(appearance.uiFont)
+	local white = Color3.new(1, 1, 1)
+	for _, item in ipairs(paletteUI.swatches) do
+		local a = item.entry.accent
+		local selected = (math.abs(accent.R - a.R) + math.abs(accent.G - a.G) + math.abs(accent.B - a.B)) < 0.06
+		item.btn.BackgroundColor3 = a:Lerp(sec, selected and 0.26 or 0.62)
+		item.btn.TextColor3 = selected and white or a:Lerp(white, 0.25)
+		item.btn.Font = font
+		item.btn.TextSize = 10
+		item.btn.TextTruncate = Enum.TextTruncate.None
+		item.stroke.Color = selected and white or a
+		item.stroke.Thickness = selected and 1.5 or 1
+		item.stroke.Transparency = selected and 0.05 or 0.35
+	end
+end
+
+menuRight:Header({ Text = "logo shop" })
+menuRight:Paragraph({ Header = "s logo", Body = "Temporary picker: try the preset S emblems until you find one you like, then tell me when you're done." })
+local logoDefaultIndex = 1
+for i, s in ipairs(S_LOGO_STYLES) do
+	if s == (appearance.logoStyle or "Ribbon S") then logoDefaultIndex = i break end
+end
+menuRight:Dropdown({
+	Name = "S Logo",
+	Search = false,
+	Multi = false,
+	Required = true,
+	Options = S_LOGO_STYLES,
+	Default = logoDefaultIndex,
+	Callback = function(value)
+		pushUndo("logo style: " .. tostring(value))
+		appearance.logoStyle = value
+		applyAppearance()
+	end,
+}, "SoyHubLogoStyle")
+
 menuLeft:Header({ Text = "ui presets" })
 menuLeft:Paragraph({ Header = "presets", Body = "Keep the SoyHub look, or switch to a Neverlose / Gamesense style UI preset." })
 
