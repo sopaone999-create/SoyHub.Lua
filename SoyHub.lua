@@ -1389,8 +1389,8 @@ local function enforceDropdownChecks(base)
 							if check and check:IsA("TextLabel") then
 								local wantT = isSel and 0 or 1
 								if check.TextTransparency ~= wantT then check.TextTransparency = wantT end
-								local wantW = isSel and 12 or -13
-								if check.Size.X.Offset ~= wantW then check.Size = UDim2.new(0, wantW, 0, 0) end
+								-- Same width even when hidden so every option label starts in the same column.
+								if check.Size.X.Offset ~= 12 then check.Size = UDim2.new(0, 12, 0, 0) end
 							end
 							if optName and optName:IsA("TextLabel") then
 								local wantT = isSel and 0.2 or 0.5
