@@ -4599,6 +4599,23 @@ function getTargetChars(includeSelf, combatOnly)
 	return out
 end
 
+-- The vehicle model the local player is currently seated in (nil when on foot).
+-- The game's own WeaponController bullet raycast ignores the shooter's vehicle
+-- (Humanoid.SeatPart's ancestor Model) so drive-by shots pass through the car's
+-- own body/windows. Our visibility checks and Silent Aim rewrite must ignore it
+-- too, otherwise every in-car shot fails its line-of-sight test and goes out
+-- unrewritten (dumping the mag without hitting anyone).
+function getLocalVehicleModel()
+	local ch = LocalPlayer and LocalPlayer.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local seat = hum and hum.SeatPart
+	if not seat then return nil end
+	if not seat:FindFirstAncestor("Vehicles") then return nil end
+	local model = seat:FindFirstAncestorOfClass("Model")
+	if model and model ~= ch then return model end
+	return nil
+end
+
 function isTargetVisible(t, part)
 	local cam = getCamera()
 	if not cam or not part then return false end
@@ -4610,6 +4627,8 @@ function isTargetVisible(t, part)
 	local ignore = { cam }
 	local myChar = LocalPlayer and LocalPlayer.Character
 	if myChar then table.insert(ignore, myChar) end
+	local myVeh = getLocalVehicleModel()
+	if myVeh then table.insert(ignore, myVeh) end
 	if t and t.char then table.insert(ignore, t.char) end
 	params.FilterDescendantsInstances = ignore
 	local res = Workspace:Raycast(origin, dir, params)
@@ -4670,6 +4689,10 @@ function raycastVisible(origin, targetPos, ignore)
 	local list = table.clone(base)
 	local myChar = LocalPlayer and LocalPlayer.Character
 	if myChar then table.insert(list, myChar) end
+	-- Drive-by shooting: bullets start from the seated character inside the
+	-- vehicle, and the game's own raycast ignores the shooter's vehicle model.
+	local myVeh = getLocalVehicleModel()
+	if myVeh then table.insert(list, myVeh) end
 	if ignore then
 		if typeof(ignore) == "table" then
 			for _, v in ipairs(ignore) do table.insert(list, v) end
@@ -5458,7 +5481,11 @@ local function crosshairOnTarget(cam, mp)
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.IgnoreWater = true
 	local char = getChar()
-	params.FilterDescendantsInstances = char and { char } or {}
+	local exclude = {}
+	if char then table.insert(exclude, char) end
+	local veh = getLocalVehicleModel()
+	if veh then table.insert(exclude, veh) end
+	params.FilterDescendantsInstances = exclude
 	local hit = Workspace:Raycast(ray.Origin, ray.Direction * 700, params)
 	if hit and hit.Instance then
 		local model = hit.Instance:FindFirstAncestorOfClass("Model")
@@ -5759,87 +5786,11 @@ combatLeft:Dropdown({
 	end,
 }, "HitboxBones")
 
--- Visualise the actual expanded hitbox in 2D (projected from the real 3D part corners).
-registerFeature("Visualise Hitbox", {
-	name = "Visualise Hitbox", section = combatLeft, icon = ICON.eye,
-	mode = "Toggle",
-	apply = function(on) if not on then hideDrawGroup("HitboxVis") end end,
-	tick = function(dt, f)
-		local now = os.clock()
-		if now - (STATE.lastHbVisTick or 0) < 0.05 then return end
-		STATE.lastHbVisTick = now
-		local studs = tonumber(OPTS.hitboxExpand) or 0
-		local cam = getCamera()
-		if not cam or studs <= 0 then hideDrawGroup("HitboxVis") return end
-		local trans = math.clamp(tonumber(OPTS.hitboxVisualTransparency) or 0.35, 0, 1)
-		local visColor = Color3.fromRGB(92, 255, 138)
-		hideDrawGroup("HitboxVis")
-		for _, t in ipairs(getTargetChars(false)) do
-			for _, entry in ipairs(hbePartsFor(t)) do
-				local name, p = entry.name, entry.part
-				do
-					local size = getHbeBaseSize(p) + Vector3.new(studs, studs, studs)
-					local cf = p.CFrame
-					local hx, hy, hz = size.X * 0.5, size.Y * 0.5, size.Z * 0.5
-					local corners = {}
-					for sx = -1, 1, 2 do
-						for sy = -1, 1, 2 do
-							for sz = -1, 1, 2 do
-								local vp, ok = cam:WorldToViewportPoint(cf * Vector3.new(sx * hx, sy * hy, sz * hz))
-								corners[#corners + 1] = ok and vp.Z > 0 and Vector2.new(vp.X, vp.Y) or nil
-							end
-						end
-					end
-					local edges = {
-						{1,2},{1,3},{1,5},{2,4},{2,6},{3,4},{3,7},
-						{4,8},{5,6},{5,7},{6,8},{7,8},
-					}
-					local prefix = "hb_" .. tostring(t.player.UserId) .. "_" .. name .. "_"
-					local drawn = 0
-					for ei, e in ipairs(edges) do
-						local a, b = corners[e[1]], corners[e[2]]
-						if a and b then
-							local k = prefix .. ei
-							setDraw(getDraw("HitboxVis", k, "Line"), {
-								From = a, To = b,
-								Color = visColor,
-								Thickness = 1, Transparency = trans,
-							})
-							drawn += 1
-						end
-					end
-					-- Around-corner / behind-camera fallback: clamp the projected
-					-- expanded hitbox to the viewport so you always see what Silent Aim
-					-- can shoot at even before the enemy fully rounds the corner.
-					if drawn == 0 then
-						local cp, ok = cam:WorldToViewportPoint(p.Position)
-						if ok then
-							local vpSize = cam.ViewportSize
-							local px = math.clamp(cp.X, 12, vpSize.X - 12)
-							local py = math.clamp(cp.Y, 12, vpSize.Y - 12)
-							local dist = math.max(1, (p.Position - cam.CFrame.Position).Magnitude)
-							local radius = math.clamp((studs * 0.5 + size.X * 0.5) / dist * vpSize.Y * 0.6, 5, 55)
-							local k = prefix .. "fallback"
-							setDraw(getDraw("HitboxVis", k, name == "Head" and "Circle" or "Square"), {
-								Position = Vector2.new(px, py),
-								Radius = radius,
-								Size = Vector2.new(radius * 2, radius * 2),
-								Color = visColor,
-								Thickness = 1, Filled = false, Transparency = trans,
-							})
-						end
-					end
-				end
-			end
-		end
-	end,
-})
-
-combatLeft:Slider({
-	Name = "Visual Transparency", Default = math.floor(OPTS.hitboxVisualTransparency * 100),
-	Minimum = 0, Maximum = 100, DisplayMethod = "Round", Precision = 0, Suffix = "%",
-	Callback = function(v) OPTS.hitboxVisualTransparency = v / 100 end,
-}, "HitboxVisualTransparency")
+-- NOTE: the 2D projected hitbox box ("Visualise Hitbox" lines/squares) was
+-- removed on request. HBE visuals are now only "Visualise Hitbox Chams" (3D
+-- BoxHandleAdornment over the virtually expanded part). Configs that still
+-- reference the removed feature/slider load cleanly because unknown entries
+-- are ignored by loadSlot.
 
 -- 3D chams over the enlarged parts (BoxHandleAdornment, see-through walls).
 local hbChamsObjs = {}
