@@ -5279,6 +5279,11 @@ function STATE.isReloadingActive(ctrl)
 	ctrl = ctrl or getReloadController()
 	if not ctrl or not ctrl.store or type(ctrl.store.Get) ~= "function" then return false end
 	local now = os.clock()
+	-- Safety: never let an unanswered cancel request leave a stuck pending flag.
+	if STATE.reloadCancelPendingAt and now - STATE.reloadCancelPendingAt >= 0.16 then
+		STATE.reloadCancelPendingAt = nil
+		pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
+	end
 	local lock = debug.getupvalue(ctrl.step, ctrl.lockIdx)
 	local rel = ctrl.store.Get("Reloading")
 	local relActive = type(rel) == "table" and type(rel.Until) == "number" and now < rel.Until
@@ -6103,9 +6108,10 @@ registerFeature("Auto Reload", {
 		local mag = tonumber(pocket.Mag)
 		if mag == nil or mag > 0 then autoReloadAt = 0 return end
 		-- Never interfere with an in-flight reload cancel or an active reload.
-		if STATE.reloadCancelPendingAt then return end
-		if STATE.isReloadingActive(ctrl) then return end
 		local now = os.clock()
+		if STATE.isReloadingActive(ctrl) then return end
+		if STATE.reloadCancelPendingAt and now - STATE.reloadCancelPendingAt < 0.16 then return end
+		if STATE.reloadCancelPendingAt then STATE.reloadCancelPendingAt = nil end
 		if autoReloadSlot == slot and now - autoReloadAt < 0.25 then return end
 		autoReloadSlot = slot
 		autoReloadAt = now
