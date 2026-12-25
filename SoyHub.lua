@@ -1505,12 +1505,12 @@ function normalizeSpacing(root)
 	if not scrolling then return end
 	local function applyTo(o)
 		if (o.Name == "ElementsScrollingUIPadding" or (o.Name == "UIPadding" and o.Parent and o.Parent.Name == "ElementsScrolling")) and o:IsA("UIPadding") then
-			setIfChanged(o, "PaddingLeft", UDim.new(0, 12))
-			setIfChanged(o, "PaddingRight", UDim.new(0, 12))
-			setIfChanged(o, "PaddingTop", UDim.new(0, 12))
-			setIfChanged(o, "PaddingBottom", UDim.new(0, 16))
+			setIfChanged(o, "PaddingLeft", UDim.new(0, 14))
+			setIfChanged(o, "PaddingRight", UDim.new(0, 14))
+			setIfChanged(o, "PaddingTop", UDim.new(0, 14))
+			setIfChanged(o, "PaddingBottom", UDim.new(0, 18))
 		elseif (o.Name == "ElementsScrollingUIListLayout" or (o.Name == "UIListLayout" and o.Parent and o.Parent.Name == "ElementsScrolling")) and o:IsA("UIListLayout") then
-			setIfChanged(o, "Padding", UDim.new(0, 16))
+			setIfChanged(o, "Padding", UDim.new(0, 20))
 		elseif ((o.Name == "LeftUIListLayout" or o.Name == "RightUIListLayout") or (o:IsA("UIListLayout") and o.Parent and (o.Parent.Name == "Left" or o.Parent.Name == "Right"))) and o:IsA("UIListLayout") then
 			setIfChanged(o, "Padding", UDim.new(0, 18))
 		elseif o.Name == "SectionUIPadding" and o:IsA("UIPadding") then
@@ -1519,9 +1519,9 @@ function normalizeSpacing(root)
 			setIfChanged(o, "PaddingTop", UDim.new(0, 16))
 			setIfChanged(o, "PaddingBottom", UDim.new(0, 16))
 		elseif o.Name == "SectionUIListLayout" and o:IsA("UIListLayout") then
-			setIfChanged(o, "Padding", UDim.new(0, 8))
+			setIfChanged(o, "Padding", UDim.new(0, 9))
 		elseif o:IsA("UIPadding") and o.Parent and o.Parent.Name == "Header" then
-			setIfChanged(o, "PaddingBottom", UDim.new(0, 8))
+			setIfChanged(o, "PaddingBottom", UDim.new(0, 7))
 		end
 	end
 	if root == base or root == scrolling then
