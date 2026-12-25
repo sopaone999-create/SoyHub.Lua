@@ -6086,47 +6086,6 @@ registerFeature("Semi to Full Auto", {
 	end,
 })
 
--- Auto Reload: ammo drains normally and the game's own server-authoritative
--- reload starts the EXACT frame the equipped magazine reaches zero (the game's
--- fire loop only reloads after a dry trigger pull). No ReloadTime patching and
--- no client-side mag refill, so the server never rejects the magazine or
--- desyncs from the client. Mid-reload responsiveness is handled by Triggerbot /
--- Auto Fire (cancel when rounds remain, swap to a loaded backup when empty) and
--- by Damage Defense.
-local autoReloadAt = 0
-local autoReloadSlot = nil
-registerFeature("Auto Reload", {
-	name = "Auto Reload", section = combatLeft, icon = ICON.reload,
-	mode = "Toggle",
-	tick = function(dt, f)
-		if not f.active then return end
-		local ctrl = getReloadController()
-		if not ctrl or not ctrl.store or type(ctrl.store.Get) ~= "function" then return end
-		local store = ctrl.store
-		local slot = store.Get("EquippedSlot")
-		local inv = store.Get("Inventory")
-		local pocket = type(inv) == "table" and type(inv.Pockets) == "table" and slot and inv.Pockets[slot] or nil
-		if type(pocket) ~= "table" or pocket.Kind ~= "Weapon" then autoReloadAt = 0 return end
-		local mag = tonumber(pocket.Mag)
-		if mag == nil or mag > 0 then autoReloadAt = 0 return end
-		-- Never interfere with an in-flight reload cancel or an active reload.
-		local now = os.clock()
-		if STATE.isReloadingActive(ctrl) then return end
-		if STATE.reloadCancelPendingAt and now - STATE.reloadCancelPendingAt < 0.16 then return end
-		if STATE.reloadCancelPendingAt then STATE.reloadCancelPendingAt = nil end
-		if autoReloadSlot == slot and now - autoReloadAt < 0.25 then return end
-		autoReloadSlot = slot
-		autoReloadAt = now
-		pcall(function()
-			if ctrl.wc and type(ctrl.wc.Reload) == "function" then
-				ctrl.wc:Reload()
-			elseif ctrl.reloadApi and type(ctrl.reloadApi.Reload) == "function" then
-				ctrl.reloadApi:Reload()
-			end
-		end)
-	end,
-})
-
 -- =========================
 -- DAMAGE DEFENSE: reacts the moment the game reports damage to the local
 -- player (Push "Damaged" plus a Humanoid health-drop fallback).
@@ -6148,7 +6107,6 @@ STATE.defenseTarget = STATE.defenseTarget or nil
 local defenseSeenHitId = 0
 local defenseLastHealth = nil
 local defenseLastChar = nil
-local defenseReloadTryAt = 0
 local defenseSwitchAt = 0
 local defenseSwitchSlot = nil
 
@@ -6274,23 +6232,6 @@ local function defenseTrySwitch(ctrl, slot, now)
 	return false
 end
 
-local function defenseTryReload(ctrl, now)
-	if now - defenseReloadTryAt < 0.35 then return false end
-	defenseReloadTryAt = now
-	local ok = pcall(function()
-		if ctrl.wc and type(ctrl.wc.Reload) == "function" then
-			ctrl.wc:Reload()
-		elseif ctrl.reloadApi and type(ctrl.reloadApi.Reload) == "function" then
-			ctrl.reloadApi:Reload()
-		end
-	end)
-	if ok then
-		STATE.defenseStats.reloads = STATE.defenseStats.reloads + 1
-		defenseNote("reload", tostring(ctrl.store.Get("EquippedSlot")))
-	end
-	return ok
-end
-
 local function defenseTick(dt, f)
 	local now = os.clock()
 	local char = getChar()
@@ -6344,8 +6285,6 @@ local function defenseTick(dt, f)
 			if defenseTrySwitch(ctrl, backup, now) and tostring(ctrl.store.Get("EquippedSlot")) ~= before then
 				defenseNote("switch_empty", tostring(backup))
 			end
-		elseif not reloading then
-			defenseTryReload(ctrl, now)
 		end
 		STATE.defenseTarget = nil
 		return
