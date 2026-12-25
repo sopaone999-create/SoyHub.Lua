@@ -1889,7 +1889,7 @@ local function applyAppearance()
 			mini.Size = UDim2.fromOffset(24, 18)
 			mini.ZIndex = 1
 			mini.Parent = titleFrame
-			layoutLogoStyle(mini, 24, 18, 2.5, miniStyle, "SoyHubMiniSStroke", true)
+			STATE.layoutLogoStyle(mini, 24, 18, 2.5, miniStyle, "SoyHubMiniSStroke", true)
 		end
 	end
 	local titleLbl = titleFrame and titleFrame:FindFirstChild("Title")
@@ -2859,7 +2859,7 @@ end
 menuRight:Header({ Text = "logo shop" })
 menuRight:Paragraph({ Header = "s logo", Body = "Temporary picker: try the preset S emblems until you find one you like, then tell me when you're done." })
 local logoDefaultIndex = 1
-for i, s in ipairs(S_LOGO_STYLES) do
+for i, s in ipairs(STATE.sLogoStyles) do
 	if s == (appearance.logoStyle or "Ribbon S") then logoDefaultIndex = i break end
 end
 menuRight:Dropdown({
