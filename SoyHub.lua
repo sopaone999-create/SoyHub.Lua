@@ -8827,19 +8827,6 @@ registerFeature("Fake Death / Ragdoll", {
 	end,
 })
 
-registerFeature("Reverse Controls", {
-	name = "Rev Controls", section = trollRight, icon = ICON.wind,
-	mode = "Toggle",
-	tick = function(dt, f)
-		local h = getHumanoid()
-		if not h then return end
-		local dir = h.MoveDirection
-		if dir.Magnitude > 0.1 then
-			pcall(function() h.MoveDirection = -dir end)
-		end
-	end,
-})
-
 -- Spin Bot merged into Anti-Aim modes
 
 registerFeature("Fake [ADMIN] Tag", {
