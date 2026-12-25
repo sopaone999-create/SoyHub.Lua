@@ -3040,7 +3040,7 @@ menuLeft:Paragraph({ Header = "layout", Body = "Slim, sharp, fixed by default. U
 menuLeft:Slider({
 	Name = "Menu Width",
 	Default = appearance.width,
-	Minimum = 560,
+	Minimum = 640,
 	Maximum = 1100,
 	DisplayMethod = "Round",
 	Precision = 0,
