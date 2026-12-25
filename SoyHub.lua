@@ -3051,7 +3051,7 @@ menuLeft:Slider({
 menuLeft:Slider({
 	Name = "Menu Height",
 	Default = appearance.height,
-	Minimum = 420,
+	Minimum = 480,
 	Maximum = 900,
 	DisplayMethod = "Round",
 	Precision = 0,
