@@ -7215,7 +7215,9 @@ function updateEsp()
 
 					-- BOX STYLES (respect visible / hidden colors; crisp, never splotchy)
 					local key = "u" .. tostring(t.player.UserId) .. "_"
-					local boxTrans = visible and 0 or 0.35
+										-- Every ESP element is fully opaque: visible vs hidden is shown by
+					-- colour only (no washed-out see-through lines/text).
+					local boxTrans = 0
 					local boxThick = math.max(1, math.min(2, pal.thickness or 1))
 					if boxStyle == "Corner" then
 						local g = math.clamp(math.min(w, h) * 0.22, 5, 14)
@@ -7246,7 +7248,7 @@ function updateEsp()
 							local k2 = key .. "box2"
 							setDraw(getDraw("ESP", k2, "Square"), {
 								Position = Vector2.new(x0 + 2, y0 + 2), Size = Vector2.new(math.max(2, w - 4), math.max(2, h - 4)),
-								Color = boxColNow:Lerp(Color3.new(1, 1, 1), 0.35), Thickness = 1, Filled = false, Transparency = boxTrans + 0.15,
+								Color = boxColNow:Lerp(Color3.new(1, 1, 1), 0.35), Thickness = 1, Filled = false, Transparency = 0,
 							})
 							used[k2] = true
 						end
@@ -7267,7 +7269,7 @@ function updateEsp()
 						local kFill = key .. "hpfill"
 						setDraw(getDraw("ESP", kTrack, "Square"), {
 							Position = Vector2.new(x0 - 8, y0), Size = Vector2.new(3, h),
-							Color = Color3.fromRGB(10, 12, 16), Filled = true, Thickness = 1, Transparency = 0.05,
+							Color = Color3.fromRGB(10, 12, 16), Filled = true, Thickness = 1, Transparency = 0,
 						})
 						setDraw(getDraw("ESP", kFill, "Square"), {
 							Position = Vector2.new(x0 - 8, y0 + h * (1 - hpRatio)), Size = Vector2.new(3, math.max(1, h * hpRatio)),
@@ -7296,21 +7298,21 @@ function updateEsp()
 						end
 						setDraw(getDraw("ESP", k, "Text"), {
 							Text = label, Position = Vector2.new(cx, labelY),
-							Color = nameColNow, Size = 12, Font = font, Outline = true, Center = true,
-							Transparency = visible and 0 or 0.25,
+							Color = nameColNow, Size = 13, Font = font, Outline = true, OutlineColor = Color3.new(0, 0, 0),
+							Center = true, Transparency = 0,
 						})
 						used[k] = true
-						labelY -= 13
+						labelY -= 14
 					end
 					if OPTS.espUsername ~= false then
 						local ku = key .. "username"
 						setDraw(getDraw("ESP", ku, "Text"), {
 							Text = "@" .. tostring(t.player.Name), Position = Vector2.new(cx, labelY),
-							Color = nameColNow, Size = 10, Font = font, Outline = true, Center = true,
-							Transparency = visible and 0.1 or 0.4,
+							Color = nameColNow, Size = 11, Font = font, Outline = true, OutlineColor = Color3.new(0, 0, 0),
+							Center = true, Transparency = 0,
 						})
 						used[ku] = true
-						labelY -= 12
+						labelY -= 13
 					end
 
 					-- EQUIPPED WEAPON (crisp accented tag above name)
@@ -7320,11 +7322,12 @@ function updateEsp()
 							local k = key .. "weapon"
 							setDraw(getDraw("ESP", k, "Text"), {
 								Text = "[" .. wname .. "]", Position = Vector2.new(cx, labelY),
-								Color = appearance.accent or boxColNow, Size = 9, Font = font,
-								Outline = true, Center = true, Transparency = visible and 0 or 0.3,
+								Color = appearance.accent or boxColNow, Size = 10, Font = font,
+								Outline = true, OutlineColor = Color3.new(0, 0, 0),
+								Center = true, Transparency = 0,
 							})
 							used[k] = true
-							labelY -= 11
+							labelY -= 12
 						end
 					end
 
@@ -7335,8 +7338,8 @@ function updateEsp()
 						setDraw(getDraw("ESP", kc, "Text"), {
 							Text = "[" .. carried .. "]", Position = Vector2.new(cx, labelY),
 							Color = CARGO_COLORS[carried] or Color3.fromRGB(255, 200, 100),
-							Size = 10, Font = font, Outline = true, Center = true,
-							Transparency = visible and 0 or 0.3,
+							Size = 11, Font = font, Outline = true, OutlineColor = Color3.new(0, 0, 0),
+							Center = true, Transparency = 0,
 						})
 						used[kc] = true
 					end
@@ -7346,8 +7349,8 @@ function updateEsp()
 						local k = key .. "dist"
 						setDraw(getDraw("ESP", k, "Text"), {
 							Text = math.floor(dist) .. "m", Position = Vector2.new(cx, y1 + 5),
-							Color = distColNow or pal.dim or pal.box, Size = 9, Font = font, Outline = true, Center = true,
-							Transparency = visible and 0 or 0.35,
+							Color = distColNow or pal.dim or pal.box, Size = 10, Font = font, Outline = true,
+							OutlineColor = Color3.new(0, 0, 0), Center = true, Transparency = 0,
 						})
 						used[k] = true
 					end
@@ -7358,7 +7361,7 @@ function updateEsp()
 						setDraw(getDraw("ESP", k, "Circle"), {
 							Position = Vector2.new(topVp.X, topVp.Y), Radius = 2.5,
 							Color = headDotColNow or pal.text, Thickness = 1.5, Filled = true,
-							Transparency = visible and 0 or 0.35,
+							Transparency = 0,
 						})
 						used[k] = true
 					end
@@ -7369,7 +7372,7 @@ function updateEsp()
 						setDraw(getDraw("ESP", k, "Line"), {
 							From = Vector2.new(vpSize.X * 0.5, vpSize.Y), To = Vector2.new(cx, y1),
 							Color = tracerColNow or pal.box,
-							Thickness = 1, Transparency = visible and 0.35 or 0.6,
+							Thickness = 1, Transparency = 0,
 						})
 						used[k] = true
 					end
@@ -7409,7 +7412,7 @@ function updateEsp()
 								local k = key .. "s" .. boneIdx
 								setDraw(getDraw("ESP", k, "Line"), {
 									From = pA, To = pB, Color = skelColNow or pal.box,
-									Thickness = 1, Transparency = visible and 0.1 or 0.45,
+									Thickness = 1, Transparency = 0,
 								})
 								used[k] = true
 							end
@@ -7430,7 +7433,8 @@ function updateEsp()
 					local arrow = dir:Dot(look) < 0 and "<" or ">"
 					setDraw(getDraw("ESP", k, "Text"), {
 						Text = arrow, Position = Vector2.new(ex, ey), Color = pal.box,
-						Size = 12, Font = font, Outline = true, Center = true, Transparency = 0.25,
+						Size = 13, Font = font, Outline = true, OutlineColor = Color3.new(0, 0, 0),
+						Center = true, Transparency = 0,
 					})
 					used[k] = true
 				end
