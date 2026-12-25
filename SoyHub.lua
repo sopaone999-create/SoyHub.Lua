@@ -1664,36 +1664,82 @@ function STATE.layoutLogoStyle(host, w, h, thick, style, strokeName, isMini)
 		layoutSuperS(host, w, h, thick, strokeName)
 		return
 	end
-	-- host is recreated whenever style or accent changes, so children are clean
+	-- Every preset is drawn from the exact same ribbon geometry as the default
+	-- Ribbon S and kept inside the same w x h emblem box, so big + mini logos
+	-- share identical sizing, alignment and crooked placement.
 	for _, c in ipairs(host:GetChildren()) do pcall(function() c:Destroy() end) end
 	local accent = appearance.accent or Color3.fromRGB(92, 255, 138)
 	local dark = appearance.base or Color3.fromRGB(6, 10, 8)
 	local white = Color3.new(1, 1, 1)
-	local ink = accent:Lerp(dark, 0.82)
-	local bright = accent:Lerp(white, 0.55)
-	local s = isMini and 0.34 or 1
-	local stroke = isMini and 1.6 or math.max(3, h * 0.04)
+	local hue, sat = Color3.toHSV(accent)
+	local s = isMini and 0.36 or 1
+	local outlineCol = accent:Lerp(dark, 0.80)
+	local total = #superSRibbon - 1
+
+	local function addSeg(name, len, t, mx, my, ang, z, col, trans, radius)
+		local f = Instance.new("Frame")
+		f.Name = name
+		f.AnchorPoint = Vector2.new(0.5, 0.5)
+		f.Size = UDim2.fromOffset(math.max(1, len), math.max(1, t))
+		f.Position = UDim2.fromOffset(mx, my)
+		f.Rotation = ang
+		f.BorderSizePixel = 0
+		f.BackgroundColor3 = col
+		f.BackgroundTransparency = trans or 0
+		f.ZIndex = host.ZIndex + z
+		f.Parent = host
+		superSCorner(f, math.max(1, radius))
+		return f
+	end
+
+	local function build(prefix, scale, ox, oy, thickMul, colorFn, opts)
+		opts = opts or {}
+		local pad = (opts.pad or 0) * s
+		local alpha = opts.alpha or 0
+		local z0 = opts.z or 1
+		for i = 1, total do
+			local a, b = superSRibbon[i], superSRibbon[i + 1]
+			local x1 = (0.5 + (a[1] - 0.5) * scale) * w + ox * s
+			local y1 = (0.5 + (a[2] - 0.5) * scale) * h + oy * s
+			local x2 = (0.5 + (b[1] - 0.5) * scale) * w + ox * s
+			local y2 = (0.5 + (b[2] - 0.5) * scale) * h + oy * s
+			local dx, dy = x2 - x1, y2 - y1
+			local len = math.sqrt(dx * dx + dy * dy)
+			local ang = math.deg(math.atan2(dy, dx))
+			local mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+			local t = (a[3] + b[3]) * 0.5 * thick * thickMul
+			local frac = (i - 1) / math.max(1, total - 1)
+			local col = colorFn and colorFn(i, frac) or accent
+			if opts.outline then
+				addSeg(prefix .. "O" .. i, len + t + pad, t + pad, mx, my, ang, z0, opts.outlineCol or outlineCol, opts.outlineTrans or 0.06, (t + pad) * 0.5)
+			end
+			addSeg(prefix .. "M" .. i, len + t, t, mx, my, ang, z0 + 1, col, alpha, t * (opts.radiusMul or 0.5))
+			if opts.bevel then
+				addSeg(prefix .. "H" .. i, len * 0.86, math.max(1.2, t * 0.22), mx, my - t * 0.24, ang, z0 + 2, opts.bevelCol or white, opts.bevelTrans or 0.42, t * 0.12)
+			end
+		end
+	end
+
 	if style == "Neon Bold" then
-		STATE.addLogoText(host, strokeName .. "Shadow", ink, nil, 0, 3 * s, 4 * s, 0)
-		STATE.addLogoText(host, strokeName .. "Glow", accent:Lerp(dark, 0.45), nil, 0, 0, 0, 1)
-		STATE.addLogoText(host, strokeName .. "Main", accent, ink, stroke, 0, 0, 2,
-			ColorSequence.new({ ColorSequenceKeypoint.new(0, bright), ColorSequenceKeypoint.new(1, accent) }))
+		build("Glow", 0.98, 0, 0, 1.75, function() return accent:Lerp(white, 0.12) end, { alpha = 0.74, z = 0 })
+		build("Rib", 0.95, 0, 0, 1.12, function() return accent end, { outline = true, pad = 6, z = 5, bevel = true, bevelCol = white, bevelTrans = 0.18 })
 	elseif style == "Hollow Neon" then
-		STATE.addLogoText(host, strokeName .. "Shadow", accent:Lerp(dark, 0.74), nil, 0, 2 * s, 3 * s, 0)
-		STATE.addLogoText(host, strokeName .. "Main", accent:Lerp(dark, 0.90), accent, stroke * 1.15, 0, 0, 2)
+		build("Glow", 0.96, 0, 0, 1.42, function() return accent end, { alpha = 0.78, z = 0 })
+		build("Out", 0.95, 0, 0, 1.12, function() return accent end, { outline = true, pad = 6, z = 4 })
+		build("In", 0.95, 0, 0, 0.46, function() return dark end, { z = 7 })
 	elseif style == "Gradient S" then
-		STATE.addLogoText(host, strokeName .. "Shadow", ink, nil, 0, 3 * s, 4 * s, 0)
-		STATE.addLogoText(host, strokeName .. "Main", accent, ink, stroke, 0, 0, 2,
-			ColorSequence.new({
-				ColorSequenceKeypoint.new(0, bright),
-				ColorSequenceKeypoint.new(0.5, accent:Lerp(white, 0.25)),
-				ColorSequenceKeypoint.new(1, accent),
-			}))
+		build("Sh", 0.95, 3, 4, 1.0, function() return dark:Lerp(accent, 0.22) end, { alpha = 0.25, z = 0 })
+		local function gradColor(_, frac)
+			local hh = (hue + 0.20 * frac) % 1
+			return Color3.fromHSV(hh, math.clamp(sat * 0.82 + 0.10, 0.25, 0.92), 1)
+		end
+		build("Rib", 0.94, 0, 0, 1.10, gradColor, { outline = true, pad = 6, z = 5, bevel = true, bevelCol = white, bevelTrans = 0.30 })
 	else -- Glitch S
-		STATE.addLogoText(host, strokeName .. "BackA", accent:Lerp(dark, 0.42), nil, 0, -4 * s, -2 * s, 0)
-		STATE.addLogoText(host, strokeName .. "BackB", accent:Lerp(white, 0.42), nil, 0, 4 * s, 2 * s, 1)
-		STATE.addLogoText(host, strokeName .. "Main", accent, ink, stroke * 0.85, 0, 0, 2,
-			ColorSequence.new({ ColorSequenceKeypoint.new(0, bright), ColorSequenceKeypoint.new(1, accent) }))
+		local ghostA = Color3.fromHSV((hue + 0.58) % 1, math.clamp(sat * 0.9, 0.5, 0.95), 1)
+		local ghostB = Color3.fromHSV((hue + 0.83) % 1, math.clamp(sat * 0.9, 0.5, 0.95), 1)
+		build("GA", 0.93, -4.5, -2.5, 0.95, function() return ghostA end, { alpha = 0.45, z = 0 })
+		build("GB", 0.93, 4.5, 2.5, 0.95, function() return ghostB end, { alpha = 0.45, z = 1 })
+		build("Rib", 0.94, 0, 0, 1.04, function() return accent end, { outline = true, pad = 6, z = 5, bevel = true, bevelCol = white, bevelTrans = 0.22 })
 	end
 end
 
