@@ -850,6 +850,412 @@ end
 
 local function lightGreen() local a=appearance.accent or Color3.fromRGB(92,255,138) local b=appearance.text or Color3.fromRGB(220,255,228) return a:Lerp(b, 0.42) end
 
+-- ============================================================
+-- Widget polish: detailed toggles + layered dropdown cards.
+-- MacLib keeps ownership of toggle head tweening, dropdown open/close size tween,
+-- icon rotation and option checkmark size/name fades. We only layer visuals
+-- around those animations and never write their animated properties.
+-- ============================================================
+local SWITCH_W, SWITCH_H = 34, 18
+local SWITCH_HEAD = 12
+local SWITCH_RIGHT = -8
+local SWITCH_BADGE_RIGHT = -48
+local SWITCH_LABEL_RESERVE = 46
+local SWITCH_BADGE_RESERVE = 91
+local WHITE = Color3.new(1, 1, 1)
+
+local function ensureDecoCorner(obj, radius, name)
+	if not obj then return nil end
+	local c = obj:FindFirstChild(name)
+	if c and not c:IsA("UICorner") then c:Destroy(); c = nil end
+	if not c then
+		c = Instance.new("UICorner")
+		c.Name = name
+		c:SetAttribute("SoyHubDeco", true)
+		c.Parent = obj
+	end
+	setIfChanged(c, "CornerRadius", radius)
+	return c
+end
+
+local function ensureDecoStroke(obj, name, mode)
+	if not obj then return nil end
+	local st = obj:FindFirstChild(name)
+	if st and not st:IsA("UIStroke") then st:Destroy(); st = nil end
+	if not st then
+		st = Instance.new("UIStroke")
+		st.Name = name
+		st:SetAttribute("SoyHubDeco", true)
+		st.Parent = obj
+	end
+	if mode then setIfChanged(st, "ApplyStrokeMode", mode) end
+	return st
+end
+
+local function newDecoFrame(parent, name, zindex)
+	if not parent then return nil end
+	local f = parent:FindFirstChild(name)
+	if f and not f:IsA("Frame") then f:Destroy(); f = nil end
+	if not f then
+		f = Instance.new("Frame")
+		f.Name = name
+		f:SetAttribute("SoyHubDeco", true)
+		f.BorderSizePixel = 0
+		f.BackgroundTransparency = 1
+		f.ZIndex = zindex or 0
+		f.Parent = parent
+	end
+	if zindex then setIfChanged(f, "ZIndex", zindex) end
+	return f
+end
+
+local function ensureSwitchFill(sw)
+	local row = sw and sw.Parent
+	if not row then return nil end
+	local fill = row:FindFirstChild("SoyHubSwitchFill")
+	if fill and not fill:IsA("Frame") then fill:Destroy(); fill = nil end
+	if not fill then
+		fill = Instance.new("Frame")
+		fill.Name = "SoyHubSwitchFill"
+		fill:SetAttribute("SoyHubDeco", true)
+		fill.BorderSizePixel = 0
+		fill.BackgroundTransparency = 0
+		fill.AnchorPoint = Vector2.new(1, 0.5)
+		fill.Position = UDim2.new(1, SWITCH_RIGHT, 0.5, 0)
+		fill.Size = UDim2.fromOffset(SWITCH_W, SWITCH_H)
+		fill.ClipsDescendants = true
+		fill.ZIndex = 0
+		fill.Parent = row
+	end
+	setIfChanged(fill, "AnchorPoint", Vector2.new(1, 0.5))
+	setIfChanged(fill, "Position", UDim2.new(1, SWITCH_RIGHT, 0.5, 0))
+	setIfChanged(fill, "Size", UDim2.fromOffset(SWITCH_W, SWITCH_H))
+	setIfChanged(fill, "BackgroundTransparency", 0)
+	setIfChanged(fill, "ClipsDescendants", true)
+	setIfChanged(fill, "ZIndex", 0)
+	ensureDecoCorner(fill, UDim.new(1, 0), "SoyHubSwitchCorner")
+
+	local grad = fill:FindFirstChild("SoyHubSwitchGrad")
+	if grad and not grad:IsA("UIGradient") then grad:Destroy(); grad = nil end
+	if not grad then
+		grad = Instance.new("UIGradient")
+		grad.Name = "SoyHubSwitchGrad"
+		grad:SetAttribute("SoyHubDeco", true)
+		grad.Rotation = 90
+		grad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(186, 186, 186)),
+		})
+		grad.Parent = fill
+	end
+
+	local shine = newDecoFrame(fill, "SoyHubSwitchShine", 1)
+	setIfChanged(shine, "AnchorPoint", Vector2.new(0, 0))
+	setIfChanged(shine, "Position", UDim2.new(0, 7, 0, 3))
+	setIfChanged(shine, "Size", UDim2.new(1, -14, 0, 1))
+	setIfChanged(shine, "BackgroundColor3", WHITE)
+	setIfChanged(shine, "BackgroundTransparency", 0.72)
+	ensureDecoCorner(shine, UDim.new(1, 0), "SoyHubSwitchShineCorner")
+
+	local bars = newDecoFrame(fill, "SoyHubSwitchBars", 1)
+	setIfChanged(bars, "AnchorPoint", Vector2.new(0, 0.5))
+	setIfChanged(bars, "Position", UDim2.new(0, 6, 0.5, 0))
+	setIfChanged(bars, "Size", UDim2.fromOffset(8, 9))
+	setIfChanged(bars, "BackgroundTransparency", 1)
+	local heights = { 4, 8, 6 }
+	for i = 1, 3 do
+		local bar = bars:FindFirstChild("Bar" .. i)
+		if bar and not bar:IsA("Frame") then bar:Destroy(); bar = nil end
+		if not bar then
+			bar = Instance.new("Frame")
+			bar.Name = "Bar" .. i
+			bar:SetAttribute("SoyHubDeco", true)
+			bar.BorderSizePixel = 0
+			bar.AnchorPoint = Vector2.new(0, 1)
+			bar.Position = UDim2.new(0, (i - 1) * 3, 1, 0)
+			bar.Size = UDim2.fromOffset(2, heights[i])
+			bar.Parent = bars
+		end
+		ensureDecoCorner(bar, UDim.new(1, 0), "SoyHubBarCorner")
+	end
+	return fill, bars, shine
+end
+
+local function dressSwitchThumb(head, on, hover, accent, input, dim, text)
+	if not head or not head:IsA("ImageLabel") then return end
+	setIfChanged(head, "Image", "")
+	setIfChanged(head, "Size", UDim2.fromOffset(SWITCH_HEAD, SWITCH_HEAD))
+	setIfChanged(head, "BackgroundTransparency", 0)
+	if on then
+		setIfChanged(head, "BackgroundColor3", hover and accent:Lerp(WHITE, 0.28) or accent:Lerp(WHITE, 0.12))
+	else
+		setIfChanged(head, "BackgroundColor3", hover and dim:Lerp(input, 0.12) or dim:Lerp(input, 0.28))
+	end
+	ensureDecoCorner(head, UDim.new(1, 0), "SoyHubKnobCorner")
+	local st = ensureDecoStroke(head, "SoyHubKnobStroke", Enum.ApplyStrokeMode.Border)
+	if st then
+		setIfChanged(st, "Color", on and WHITE or dim:Lerp(input, 0.15))
+		setIfChanged(st, "Transparency", on and 0.28 or 0.55)
+		setIfChanged(st, "Thickness", hover and 1.3 or 1)
+	end
+	local glint = newDecoFrame(head, "SoyHubKnobGlint", 1)
+	if glint then
+		setIfChanged(glint, "AnchorPoint", Vector2.new(0, 0))
+		setIfChanged(glint, "Position", UDim2.new(0, 3, 0, 2))
+		setIfChanged(glint, "Size", UDim2.fromOffset(3, 2))
+		setIfChanged(glint, "BackgroundColor3", on and WHITE or text:Lerp(dim, 0.3))
+		setIfChanged(glint, "BackgroundTransparency", on and 0.22 or 0.55)
+		ensureDecoCorner(glint, UDim.new(1, 0), "SoyHubKnobGlintCorner")
+	end
+end
+
+-- Dropdown polish helpers (defined before styleObject so new widgets get dressed synchronously)
+local function ensureDropdownParts(dd)
+	local rail = newDecoFrame(dd, "SoyHubDropdownRail", 0)
+	setIfChanged(rail, "AnchorPoint", Vector2.new(0, 0))
+	setIfChanged(rail, "Position", UDim2.new(0, -5, 0, 9))
+	setIfChanged(rail, "Size", UDim2.fromOffset(2, 20))
+	ensureDecoCorner(rail, UDim.new(1, 0), "SoyHubDropdownRailCorner")
+
+	local key = newDecoFrame(dd, "SoyHubDropdownKey", 0)
+	setIfChanged(key, "AnchorPoint", Vector2.new(1, 0))
+	setIfChanged(key, "Position", UDim2.new(1, -1, 0, 7))
+	setIfChanged(key, "Size", UDim2.fromOffset(24, 24))
+	ensureDecoCorner(key, UDim.new(0, 5), "SoyHubDropdownKeyCorner")
+	local kst = ensureDecoStroke(key, "SoyHubDropdownKeyStroke", Enum.ApplyStrokeMode.Border)
+	if kst then setIfChanged(kst, "Thickness", 1) end
+	local kgrad = key:FindFirstChild("SoyHubDropdownKeyGrad")
+	if kgrad and not kgrad:IsA("UIGradient") then kgrad:Destroy(); kgrad = nil end
+	if not kgrad then
+		kgrad = Instance.new("UIGradient")
+		kgrad.Name = "SoyHubDropdownKeyGrad"
+		kgrad:SetAttribute("SoyHubDeco", true)
+		kgrad.Rotation = 90
+		kgrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(202, 202, 202)),
+		})
+		kgrad.Parent = key
+	end
+
+	local scan = newDecoFrame(dd, "SoyHubDropdownScan", 0)
+	setIfChanged(scan, "AnchorPoint", Vector2.new(0, 0))
+	setIfChanged(scan, "Position", UDim2.new(0, 0, 0, 0))
+	setIfChanged(scan, "Size", UDim2.fromOffset(56, 1))
+	ensureDecoCorner(scan, UDim.new(1, 0), "SoyHubDropdownScanCorner")
+
+	local div = dd:FindFirstChild("SoyHubDivider")
+	if div and not div:IsA("Frame") then div:Destroy(); div = nil end
+	if not div then
+		div = Instance.new("Frame")
+		div.Name = "SoyHubDivider"
+		div:SetAttribute("SoyHubDeco", true)
+		div.BorderSizePixel = 0
+		div.ZIndex = 2
+		div.Parent = dd
+	end
+	div:SetAttribute("SoyHubDeco", true)
+	setIfChanged(div, "AnchorPoint", Vector2.new(0, 0))
+	setIfChanged(div, "Position", UDim2.new(0, 8, 0, 37))
+	setIfChanged(div, "Size", UDim2.new(1, -16, 0, 1))
+	setIfChanged(div, "ZIndex", 2)
+	return rail, key, scan, div, kst
+end
+
+local dressDropdownWidget
+local function dressDropdownOption(opt)
+	if not opt or not opt:IsA("TextButton") or opt.Name ~= "Option" then return end
+	-- The native checkmark width tween is kept intact. Removing the auto list
+	-- layout means that tween no longer shifts the option label sideways.
+	for _, c in ipairs(opt:GetChildren()) do
+		if c:IsA("UIListLayout") then c:Destroy() end
+	end
+	if opt:GetAttribute("SoyHubDeco") == true then return end
+	local check = opt:FindFirstChild("Checkmark")
+	local nameLbl = opt:FindFirstChild("OptionName")
+	local selected = check and ((tonumber(check.TextTransparency) or 1) < 0.5) or false
+	local hover = opt:GetAttribute("SoyHubOptHover") == true
+	local accent = appearance.accent or Color3.fromRGB(92, 255, 138)
+	local input = appearance.input or Color3.fromRGB(16, 30, 22)
+	local section = appearance.section or Color3.fromRGB(12, 22, 16)
+	local text = appearance.text or Color3.fromRGB(220, 255, 228)
+	local dim = appearance.dim or Color3.fromRGB(110, 160, 125)
+
+	ensureDecoCorner(opt, UDim.new(0, 5), "SoyHubOptionCorner")
+	if selected then
+		setIfChanged(opt, "BackgroundColor3", accent:Lerp(input, hover and 0.66 or 0.80))
+		setIfChanged(opt, "BackgroundTransparency", hover and 0.01 or 0.12)
+	elseif hover then
+		setIfChanged(opt, "BackgroundColor3", input:Lerp(accent, 0.10))
+		setIfChanged(opt, "BackgroundTransparency", 0.20)
+	else
+		setIfChanged(opt, "BackgroundColor3", section)
+		setIfChanged(opt, "BackgroundTransparency", 1)
+	end
+
+	local rail = newDecoFrame(opt, "SoyHubOptionRail", 0)
+	setIfChanged(rail, "AnchorPoint", Vector2.new(0, 0.5))
+	setIfChanged(rail, "Position", UDim2.new(0, -10, 0.5, 0))
+	setIfChanged(rail, "Size", UDim2.fromOffset(2, 18))
+	setIfChanged(rail, "BackgroundColor3", accent)
+	setIfChanged(rail, "BackgroundTransparency", selected and (hover and 0.0 or 0.08) or (hover and 0.65 or 1))
+	ensureDecoCorner(rail, UDim.new(1, 0), "SoyHubOptionRailCorner")
+
+	local line = newDecoFrame(opt, "SoyHubOptionLine", 0)
+	setIfChanged(line, "AnchorPoint", Vector2.new(0, 1))
+	setIfChanged(line, "Position", UDim2.new(0, 0, 1, 0))
+	setIfChanged(line, "Size", UDim2.new(1, -12, 0, 1))
+	setIfChanged(line, "BackgroundColor3", dim)
+	setIfChanged(line, "BackgroundTransparency", selected and 0.62 or (hover and 0.72 or 0.86))
+	ensureDecoCorner(line, UDim.new(1, 0), "SoyHubOptionLineCorner")
+
+	if check and check:IsA("TextLabel") then
+		setIfChanged(check, "AnchorPoint", Vector2.new(0, 0.5))
+		setIfChanged(check, "Position", UDim2.new(0, 0, 0.5, 0))
+		setIfChanged(check, "TextXAlignment", Enum.TextXAlignment.Left)
+		setIfChanged(check, "TextYAlignment", Enum.TextYAlignment.Top)
+		setIfChanged(check, "TextColor3", accent:Lerp(WHITE, selected and 0.22 or 0.0))
+	end
+	if nameLbl and nameLbl:IsA("TextLabel") then
+		setIfChanged(nameLbl, "AnchorPoint", Vector2.new(0, 0.5))
+		setIfChanged(nameLbl, "Position", UDim2.new(0, 22, 0.5, 0))
+		setIfChanged(nameLbl, "TextXAlignment", Enum.TextXAlignment.Left)
+		setIfChanged(nameLbl, "TextColor3", selected and text:Lerp(accent, 0.30) or text:Lerp(dim, 0.28))
+	end
+
+	if check and not check:GetAttribute("SoyHubOptCheckHooked") then
+		check:SetAttribute("SoyHubOptCheckHooked", true)
+		local c = check:GetPropertyChangedSignal("TextTransparency"):Connect(function()
+			dressDropdownOption(opt)
+		end)
+		table.insert(STATE.switchConns, c)
+	end
+	if not opt:GetAttribute("SoyHubOptHoverHooked") then
+		opt:SetAttribute("SoyHubOptHoverHooked", true)
+		local c1 = opt.MouseEnter:Connect(function()
+			opt:SetAttribute("SoyHubOptHover", true)
+			dressDropdownOption(opt)
+		end)
+		local c2 = opt.MouseLeave:Connect(function()
+			opt:SetAttribute("SoyHubOptHover", false)
+			dressDropdownOption(opt)
+		end)
+		table.insert(STATE.switchConns, c1)
+		table.insert(STATE.switchConns, c2)
+	end
+end
+
+dressDropdownWidget = function(dd)
+	if not dd or not dd:IsA("Frame") or dd.Name ~= "Dropdown" then return end
+	-- Keep the native padding contract (8px) before positioning custom layers.
+	local pad = dd:FindFirstChild("DropdownUIPadding")
+	if pad and pad:IsA("UIPadding") then
+		setIfChanged(pad, "PaddingLeft", UDim.new(0, 8))
+		setIfChanged(pad, "PaddingRight", UDim.new(0, 8))
+	end
+	local open = ((dd.Size.Y.Offset or 0) > 40)
+	local hover = dd:GetAttribute("SoyHubHover") == true
+	dd:SetAttribute("SoyHubOpen", open)
+
+	local accent = appearance.accent or Color3.fromRGB(92, 255, 138)
+	local base = appearance.base or Color3.fromRGB(6, 10, 8)
+	local input = appearance.input or Color3.fromRGB(16, 30, 22)
+	local section = appearance.section or Color3.fromRGB(12, 22, 16)
+	local text = appearance.text or Color3.fromRGB(220, 255, 228)
+	local dim = appearance.dim or Color3.fromRGB(110, 160, 125)
+	local preset = UI_PRESETS[appearance.uiPreset]
+	local glassT = (appearance.glass and appearance.sectionT) or 0
+
+	local bg, bgT
+	if open then
+		bg = section:Lerp(input, 0.40)
+		bgT = math.max(0, glassT - 0.06)
+	elseif hover then
+		bg = section:Lerp(input, 0.58)
+		bgT = math.max(0, glassT - 0.04)
+	else
+		bg = section:Lerp(input, 0.32)
+		bgT = glassT
+	end
+	setIfChanged(dd, "BackgroundColor3", bg)
+	setIfChanged(dd, "BackgroundTransparency", bgT)
+	ensureDecoCorner(dd, UDim.new(0, 6), "SoyHubDropdownCorner")
+
+	local stroke = dd:FindFirstChild("DropdownUIStroke")
+	if stroke and not stroke:IsA("UIStroke") then stroke:Destroy(); stroke = nil end
+	if not stroke then
+		stroke = Instance.new("UIStroke")
+		stroke.Name = "DropdownUIStroke"
+		stroke.Parent = dd
+	end
+	stroke:SetAttribute("SoyHubDeco", true)
+	setIfChanged(stroke, "ApplyStrokeMode", Enum.ApplyStrokeMode.Border)
+	local strokeCol
+	if open then
+		strokeCol = accent:Lerp(WHITE, 0.10)
+	elseif hover then
+		strokeCol = accent:Lerp(text, 0.12)
+	else
+		strokeCol = (preset and preset.strokeTint) or accent:Lerp(section, 0.72)
+	end
+	setIfChanged(stroke, "Color", strokeCol)
+	setIfChanged(stroke, "Transparency", open and 0.0 or (hover and 0.06 or 0.24))
+	setIfChanged(stroke, "Thickness", open and 1.4 or (hover and 1.25 or 1))
+
+	local rail, key, scan, div, kst = ensureDropdownParts(dd)
+	setIfChanged(rail, "BackgroundColor3", accent)
+	setIfChanged(rail, "BackgroundTransparency", open and 0.0 or (hover and 0.16 or 0.46))
+	setIfChanged(key, "BackgroundColor3", open and accent:Lerp(input, 0.72) or input:Lerp(section, 0.30))
+	setIfChanged(key, "BackgroundTransparency", open and 0.02 or (hover and 0.06 or 0.14))
+	if kst then
+		setIfChanged(kst, "Color", accent)
+		setIfChanged(kst, "Transparency", open and 0.04 or (hover and 0.24 or 0.56))
+	end
+	setIfChanged(scan, "BackgroundColor3", accent)
+	setIfChanged(scan, "BackgroundTransparency", open and 0.02 or (hover and 0.32 or 0.62))
+	setIfChanged(div, "BackgroundColor3", accent)
+	setIfChanged(div, "BackgroundTransparency", open and 0.16 or (hover and 0.36 or 0.56))
+
+	local lbl = dd:FindFirstChild("DropdownName")
+	if lbl and lbl:IsA("TextLabel") then
+		setIfChanged(lbl, "TextColor3", text:Lerp(accent, open and 0.36 or (hover and 0.22 or 0.12)))
+	end
+
+	local frame = dd:FindFirstChild("DropdownFrame")
+	if frame then
+		for _, opt in ipairs(frame:GetChildren()) do
+			if opt:IsA("TextButton") and opt.Name == "Option" then
+				dressDropdownOption(opt)
+			end
+		end
+	end
+
+	if not dd:GetAttribute("SoyHubDDHooked") then
+		dd:SetAttribute("SoyHubDDHooked", true)
+		local conn = dd:GetPropertyChangedSignal("Size"):Connect(function()
+			local isOpen = ((dd.Size.Y.Offset or 0) > 40)
+			if (dd:GetAttribute("SoyHubOpen") == true) ~= isOpen then
+				dd:SetAttribute("SoyHubOpen", isOpen)
+				dressDropdownWidget(dd)
+			end
+		end)
+		table.insert(STATE.switchConns, conn)
+		local interact = dd:FindFirstChild("Interact")
+		if interact then
+			local c1 = interact.MouseEnter:Connect(function()
+				dd:SetAttribute("SoyHubHover", true)
+				dressDropdownWidget(dd)
+			end)
+			local c2 = interact.MouseLeave:Connect(function()
+				dd:SetAttribute("SoyHubHover", false)
+				dressDropdownWidget(dd)
+			end)
+			table.insert(STATE.switchConns, c1)
+			table.insert(STATE.switchConns, c2)
+		end
+	end
+end
+
 local currentTabLineWidth = 0
 local function updateCurrentTabLine(obj, line)
 	if not obj or not line then return end
