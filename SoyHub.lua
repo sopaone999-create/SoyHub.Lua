@@ -2681,7 +2681,7 @@ local VISUAL_COLOR_OPTIONS = {
 	{ "Distance Visible", "espDistanceColorVisible" }, { "Distance Hidden", "espDistanceColorHidden" },
 	{ "Head Dot Visible", "espHeadDotColorVisible" }, { "Head Dot Hidden", "espHeadDotColorHidden" },
 	{ "Chams Fill Visible", "chamsFillVisible" }, { "Chams Fill Hidden", "chamsFillHidden" },
-	{ "Outline Visible", "chamsOutlineVisible" }, { "Outline Hidden", "chamsOutlineHidden" },
+	{ "Chams Outline Visible", "chamsOutlineVisible" }, { "Chams Outline Hidden", "chamsOutlineHidden" },
 	{ "Loot Text", "lootTextColor" }, { "World Accent", "worldAccentColor" },
 }
 local function applyVisualPreset(name)
@@ -5610,6 +5610,8 @@ OPTS.chams = false
 OPTS.selfChams = false
 OPTS.gunChams = false
 OPTS.chamsStyle = "Galaxy"
+OPTS.chamsOutline = OPTS.chamsOutline ~= false
+OPTS.chamsOutlineStyle = OPTS.chamsOutlineStyle or "Solid"
 OPTS.chamsTransparency = 0.5
 OPTS.chamsSpeed = 1
 OPTS.lootEsp = false
@@ -7653,6 +7655,22 @@ local function computeChamColors(t, i, ratio, visible)
 		fill = fill:Lerp(Color3.fromHSV(tintHue, 0.9, 0.45), 0.7)
 		outline = outline:Lerp(Color3.fromHSV(tintHue, 0.95, 1), 0.7)
 	end
+	-- Regular Chams outline styles (independent from Hitbox Chams styles).
+	-- Solid uses the chosen Chams Outline Visible / Hidden color (or palette).
+	local ost = OPTS.chamsOutlineStyle or "Solid"
+	if ost == "Match Fill" then
+		outline = fill
+	elseif ost == "Pulse" then
+		local b = 0.55 + 0.45 * math.sin(t * 6 + i)
+		outline = outline:Lerp(Color3.new(1, 1, 1), math.clamp(1 - b, 0, 0.6))
+	elseif ost == "Rainbow" then
+		outline = Color3.fromHSV((t * 0.35 + i * 0.17) % 1, 0.85, 1)
+	elseif ost == "Gradient" then
+		local k = (math.sin(t * 2.5 + i) + 1) * 0.5
+		outline = outline:Lerp(fill, k)
+	elseif ost == "Health" then
+		outline = Color3.fromRGB(255, 70, 90):Lerp(Color3.fromRGB(80, 255, 140), ratio or 1)
+	end
 	return fill, outline
 end
 
@@ -7707,7 +7725,7 @@ function updateChams()
 				hl.Adornee = target.char
 				hl.Enabled = true
 				hl.FillTransparency = OPTS.chamsTransparency or 0.5
-				hl.OutlineTransparency = 0.05
+				hl.OutlineTransparency = (OPTS.chamsOutline ~= false) and 0 or 1
 				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 				hl.Parent = target.char
 				STATE.wardrobeAwareCounts = STATE.wardrobeAwareCounts or {}
@@ -7724,6 +7742,7 @@ function updateChams()
 				hl.FillColor = fill
 				hl.OutlineColor = outline
 				hl.FillTransparency = OPTS.chamsTransparency or 0.5
+				hl.OutlineTransparency = (OPTS.chamsOutline ~= false) and 0 or 1
 				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 			end)
 		end
@@ -7749,7 +7768,7 @@ function updateSelfChams()
 		selfChamHL.Name = "SoyHubSelfChams"
 		selfChamHL.Adornee = char
 		selfChamHL.FillTransparency = OPTS.chamsTransparency or 0.5
-		selfChamHL.OutlineTransparency = 0.05
+		selfChamHL.OutlineTransparency = (OPTS.chamsOutline ~= false) and 0 or 1
 		selfChamHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 		selfChamHL.Parent = char
 		table.insert(STATE.featureDrawings, selfChamHL)
@@ -7759,6 +7778,7 @@ function updateSelfChams()
 		selfChamHL.FillColor = fill
 		selfChamHL.OutlineColor = outline
 		selfChamHL.FillTransparency = OPTS.chamsTransparency or 0.5
+		selfChamHL.OutlineTransparency = (OPTS.chamsOutline ~= false) and 0 or 1
 		selfChamHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	end)
 end
@@ -7786,7 +7806,7 @@ function updateGunChams()
 		gunChamHL.Name = "SoyHubGunChams"
 		gunChamHL.Adornee = adornee
 		gunChamHL.FillTransparency = OPTS.chamsTransparency or 0.5
-		gunChamHL.OutlineTransparency = 0.05
+		gunChamHL.OutlineTransparency = (OPTS.chamsOutline ~= false) and 0 or 1
 		gunChamHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 		gunChamHL.Parent = adornee
 		table.insert(STATE.featureDrawings, gunChamHL)
@@ -7796,6 +7816,7 @@ function updateGunChams()
 		gunChamHL.FillColor = fill
 		gunChamHL.OutlineColor = outline
 		gunChamHL.FillTransparency = OPTS.chamsTransparency or 0.5
+		gunChamHL.OutlineTransparency = (OPTS.chamsOutline ~= false) and 0 or 1
 		gunChamHL.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	end)
 end
@@ -8431,6 +8452,15 @@ visualRight:Slider({
 	DisplayMethod = "Value", Precision = 1, Suffix = "x",
 	Callback = function(v) OPTS.chamsSpeed = v end,
 }, "ChamsSpeed")
+visualRight:Toggle({
+	Name = "Chams Outlines", Default = OPTS.chamsOutline,
+	Callback = function(v) OPTS.chamsOutline = v end,
+}, "ChamsOutlines")
+visualRight:Dropdown({
+	Name = "Chams Outline Style", Search = false, Multi = false, Required = true,
+	Options = { "Solid", "Pulse", "Rainbow", "Gradient", "Health", "Match Fill" }, Default = 1,
+	Callback = function(v) OPTS.chamsOutlineStyle = v end,
+}, "ChamsOutlineStyle")
 
 makeHeader(visualRight, "chams visible / hidden colors")
 for i = 13, 18 do
