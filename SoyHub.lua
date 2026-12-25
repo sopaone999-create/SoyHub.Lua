@@ -5204,6 +5204,82 @@ local function getReloadController()
 	return ok and ctrl or nil
 end
 
+function STATE.equippedMagInfo()
+	local ctrl = getReloadController()
+	if not ctrl or not ctrl.store or type(ctrl.store.Get) ~= "function" then return nil end
+	local store = ctrl.store
+	local slot = store.Get("EquippedSlot")
+	local inv = store.Get("Inventory")
+	local pocket = type(inv) == "table" and type(inv.Pockets) == "table" and slot and inv.Pockets[slot] or nil
+	if type(pocket) ~= "table" or pocket.Kind ~= "Weapon" then return nil, slot, nil, store, ctrl end
+	return tonumber(pocket.Mag) or 0, slot, pocket, store, ctrl
+end
+
+function STATE.isReloadingActive(ctrl)
+	ctrl = ctrl or getReloadController()
+	if not ctrl or not ctrl.store or type(ctrl.store.Get) ~= "function" then return false end
+	local now = os.clock()
+	local lock = debug.getupvalue(ctrl.step, ctrl.lockIdx)
+	local rel = ctrl.store.Get("Reloading")
+	local relActive = type(rel) == "table" and type(rel.Until) == "number" and now < rel.Until
+	local lockActive = type(lock) == "number" and now < lock
+	if rel ~= nil and not relActive and not lockActive then
+		-- Clear a stale client-side Reloading entry (e.g. server rejected/cancelled it).
+		pcall(function() ctrl.store.Set("Reloading", nil) end)
+	end
+	return relActive or lockActive
+end
+
+-- Cancel a reload on BOTH sides so the next shot is accepted by the server.
+-- Never called with an empty magazine for the active slot: the server rejects
+-- fire while its reload is running, so we only do this when bullets remain or
+-- when we are switching to another loaded weapon.
+function STATE.cancelReloadForFire(ctrl, keepUntil)
+	ctrl = ctrl or getReloadController()
+	if not ctrl or not ctrl.store then return false end
+	if not STATE.isReloadingActive(ctrl) then
+		-- Still make sure no stale client lock lingers.
+		pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
+		return false
+	end
+	local now = os.clock()
+	if ctrl.cancelStampIdx then
+		pcall(function() debug.setupvalue(ctrl.step, ctrl.cancelStampIdx, now) end)
+	end
+	pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
+	pcall(function() if ctrl.reloadCancel then ctrl.reloadCancel:FireServer() end end)
+	pcall(function() ctrl.store.Set("Reloading", nil) end)
+	pcall(function()
+		if ctrl.audio and type(ctrl.audio.CancelReload) == "function" then ctrl.audio:CancelReload() end
+	end)
+	STATE.autoReloadCancelCount = (STATE.autoReloadCancelCount or 0) + 1
+	return true
+end
+
+function STATE.findBackupWeaponSlot(ctrl, currentSlot)
+	ctrl = ctrl or getReloadController()
+	if not ctrl or not ctrl.store or type(ctrl.store.Get) ~= "function" then return nil end
+	local inv = ctrl.store.Get("Inventory")
+	local pockets = type(inv) == "table" and type(inv.Pockets) == "table" and inv.Pockets or nil
+	if type(pockets) ~= "table" then return nil end
+	local cfgs = GAME_HOOKS.weaponConfigs and GAME_HOOKS.weaponConfigs.List or {}
+	local bestSlot, bestScore = nil, -1
+	for key, pocket in pairs(pockets) do
+		local k = tostring(key)
+		if k ~= tostring(currentSlot) and type(pocket) == "table" and pocket.Kind == "Weapon" then
+			local cfg = cfgs[pocket.Id]
+			local melee = type(cfg) == "table" and (cfg.Melee == true or cfg.Class == "Knife")
+			local mag = tonumber(pocket.Mag) or 0
+			if not melee and mag > 0 then
+				-- Prefer the loaded weapon with the most rounds; slot number breaks ties.
+				local score = mag * 100 - (tonumber(k) or 99)
+				if score > bestScore then bestScore = score; bestSlot = k end
+			end
+		end
+	end
+	return bestSlot
+end
+
 -- Refill the authoritative client Inventory pocket (WeaponController.equipped() reads
 -- Store("Inventory").Pockets[EquippedSlot].Mag every shot). Firing ReloadCancel used to
 -- abort the server's own reload before it credited ammo, leaving the mag unchanged.
