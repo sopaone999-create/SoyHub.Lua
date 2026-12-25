@@ -1646,7 +1646,7 @@ local function appearanceSignature()
 		tostring(a.theme), tostring(a.uiPreset), tostring(a.accent), tostring(a.base), tostring(a.sidebar),
 		tostring(a.section), tostring(a.text), tostring(a.dim), tostring(a.uiFont), tostring(a.headerFont),
 		tostring(a.corner), tostring(a.cornerRadius), tostring(a.glass), tostring(a.bgT), tostring(a.panelT),
-		tostring(a.width), tostring(a.height), tostring(a.scale), tostring(a.guiGlow),
+		tostring(a.width), tostring(a.height), tostring(a.scale), tostring(a.guiGlow), tostring(a.logoStyle),
 	}, "|")
 end
 
