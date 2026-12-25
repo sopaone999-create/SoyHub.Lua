@@ -633,7 +633,9 @@ do
 	appearance.inputT = appearance.inputT or 0
 	appearance.visualStyle = appearance.visualStyle or "Cool"
 end
-for k, v in pairs(themes["Hacker Green"]) do appearance[k] = v end
+for k, v in pairs(themes["Hacker Green"]) do
+	if not REMOVED_APPEARANCE_KEYS[k] then appearance[k] = v end
+end
 
 
 
