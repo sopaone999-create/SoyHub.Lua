@@ -10821,8 +10821,8 @@ if baseNow then
 		pcall(function()
 			styleObject(obj, b)
 			if obj:IsA("GuiObject") and obj.Name == "Elements" and obj.Parent and obj.Parent.Name == "Content" then
-				setIfChanged(obj, "Position", UDim2.new(0, 0, 0, headerH))
-				setIfChanged(obj, "Size", UDim2.new(1, 0, 1, -headerH))
+				setIfChanged(obj, "Position", UDim2.new(0, 0, 0, 52))
+				setIfChanged(obj, "Size", UDim2.new(1, 0, 1, -52))
 			elseif obj:IsA("ScrollingFrame") and obj.Name == "ElementsScrolling" then
 				normalizeSpacing(obj)
 			elseif obj:IsA("GuiObject") and (obj.Name == "Section" or obj.Name == "Dropdown" or obj.Name == "Toggle") then
