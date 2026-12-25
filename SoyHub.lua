@@ -4946,6 +4946,11 @@ if GAME_HOOKS.pushRemote then
 		elseif name == "ReloadStart" then
 			STATE.lastReloadStartAt = os.clock()
 			STATE.lastReloadStartSlot = tostring((...))
+		elseif name == "Ammo" then
+			STATE.lastAmmoPushAt = os.clock()
+			STATE.lastAmmoPushSlot = tostring((...))
+		elseif name == "ReloadCancel" or name == "ReloadCancelled" then
+			STATE.lastReloadCancelAckAt = os.clock()
 		end
 	end))
 end
