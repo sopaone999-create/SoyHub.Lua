@@ -11408,6 +11408,11 @@ applyAppearance()
 buildBackground(appearance.background or "Grid")
 buildAmbient()
 if STATE.autoLoadConfig then pcall(STATE.autoLoadConfig) end
+-- MacLib's initial `tabs.Menu:Select()` starts 0.15s transparency tweens that reset the
+-- sidebar rows to its built-in 0.98/1 values. Re-apply our active-tab highlight once it settles.
+task.delay(0.22, function()
+	pcall(refreshTabHighlight)
+end)
 
 
 -- Drag anywhere on menu except interactive controls
