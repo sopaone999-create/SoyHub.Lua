@@ -9351,69 +9351,6 @@ registerFeature("Auto-Rob / Auto-Drill", {
 	end,
 })
 
--- Confirmed server-side travel bypass in Palm City: Team.ToHQ() teleports anywhere with
--- no cooldown, and Player.Respawn() clears jail/downed state (with a short cooldown).
-registerFeature("Anti-Jail / HQ Escape", {
-	name = "Anti-Jail / HQ Warp", section = miscLeft, icon = ICON.auto,
-	mode = "Toggle",
-	tick = function(dt, f)
-		local now = os.clock()
-		if now - (OPTS.lastEscape or 0) < 1.5 then return end
-		OPTS.lastEscape = now
-		local jailed = LocalPlayer:GetAttribute("Jailed") == true
-			or (tonumber(LocalPlayer:GetAttribute("JailUntil")) or 0) > os.time()
-		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		local downed = hum and hum.Health <= 0 or false
-		if jailed or downed then
-			if jailed then pcall(function() GAME_HOOKS.netInvoke("Player.Respawn") end) end
-			pcall(function() GAME_HOOKS.netInvoke("Team.ToHQ") end)
-		end
-	end,
-})
-
-registerFeature("Auto Criminal Team", {
-	name = "Auto Criminal", section = miscLeft, icon = ICON.auto,
-	mode = "Toggle",
-	tick = function(dt, f)
-		local now = os.clock()
-		if now - (OPTS.lastTeamJoin or 0) < 3 then return end
-		OPTS.lastTeamJoin = now
-		if LocalPlayer:GetAttribute("Team") ~= "Criminals" then
-			GAME_HOOKS.netInvoke("Team.Join", "Criminals")
-		end
-	end,
-})
-
-registerFeature("Auto-Start Robbery", {
-	name = "Auto Start Heist", section = miscLeft, icon = ICON.auto,
-	mode = "Toggle",
-	tick = function(dt, f)
-		local now = os.clock()
-		if now - (OPTS.lastStartHeist or 0) < 1.2 then return end
-		OPTS.lastStartHeist = now
-		local root = getRoot()
-		if not root or LocalPlayer:GetAttribute("Team") ~= "Criminals" then return end
-		local robberies = Workspace:FindFirstChild("Map")
-			and Workspace.Map:FindFirstChild("City_Systems")
-			and Workspace.Map.City_Systems:FindFirstChild("Robberies")
-		if not robberies then return end
-		for _, site in ipairs(robberies:GetChildren()) do
-			local center = site:FindFirstChild("Center") or site:FindFirstChild("Room")
-			if center and center:IsA("BasePart") and (center.Position - root.Position).Magnitude <= 42 then
-				for _, obj in ipairs(Workspace:GetDescendants()) do
-					if obj:IsA("ProximityPrompt") and obj.Enabled and obj:GetAttribute("Kind") == "Robbery" then
-						local p = obj.Parent
-						if p and p:IsA("BasePart") and (p.Position - root.Position).Magnitude <= (obj.MaxActivationDistance + 10) then
-							pcall(function() fireproximityprompt(obj, 0) end)
-						end
-					end
-				end
-				break
-			end
-		end
-	end,
-})
-
 registerFeature("Remote Loot / Vacuum", {
 	name = "Loot Vacuum", section = miscLeft, icon = ICON.loot,
 	mode = "Toggle",
