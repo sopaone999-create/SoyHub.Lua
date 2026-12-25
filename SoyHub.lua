@@ -1575,14 +1575,23 @@ STATE.tabKit = (function()
 	local function startAnim(fromY, toY, fromP, toP, dur, boostMax)
 		stopAnim()
 		local token = anim.token
-		local t0 = os.clock()
+		local t0 = nil
 		anim.curY = fromY
 		anim.presence = fromP
 		anim.targetY = toY
+		applyIndicatorVisual(fromY, fromP, 0)
 		local conn
 		local function step()
 			if token ~= anim.token then return end
-			local t = (os.clock() - t0) / math.max(dur, 0.01)
+			local now = os.clock()
+			if not t0 then
+				-- Start the clock on the first live frame after the click; this keeps the
+				-- glide smooth even if the first frame spends time swapping tab content.
+				t0 = now
+				applyIndicatorVisual(fromY, fromP, 0)
+				return
+			end
+			local t = (now - t0) / math.max(dur, 0.01)
 			if t >= 1 then
 				anim.curY = toY
 				anim.presence = toP
@@ -1605,7 +1614,6 @@ STATE.tabKit = (function()
 		end
 		conn = RunService.Heartbeat:Connect(step)
 		anim.conn = conn
-		step()
 	end
 
 	local function orderedRows(switchers)
