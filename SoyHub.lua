@@ -4949,8 +4949,27 @@ if GAME_HOOKS.pushRemote then
 		elseif name == "Ammo" then
 			STATE.lastAmmoPushAt = os.clock()
 			STATE.lastAmmoPushSlot = tostring((...))
+			-- The server acknowledges ReloadCancel with an Ammo push for the slot.
+			-- Only then is it safe to drop the local fire lock (no silent shots).
+			if STATE.reloadCancelPendingAt and STATE.lastAmmoPushAt >= STATE.reloadCancelPendingAt then
+				STATE.reloadCancelPendingAt = nil
+				local ctrl = STATE.reloadController
+				if ctrl and ctrl.step and ctrl.lockIdx then
+					pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
+				end
+				if ctrl and ctrl.store and type(ctrl.store.Set) == "function" then
+					pcall(function() ctrl.store.Set("Reloading", nil) end)
+				end
+			end
 		elseif name == "ReloadCancel" or name == "ReloadCancelled" then
 			STATE.lastReloadCancelAckAt = os.clock()
+			if STATE.reloadCancelPendingAt then
+				STATE.reloadCancelPendingAt = nil
+				local ctrl = STATE.reloadController
+				if ctrl and ctrl.step and ctrl.lockIdx then
+					pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
+				end
+			end
 		end
 	end))
 end
