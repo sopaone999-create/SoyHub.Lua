@@ -6043,7 +6043,9 @@ registerFeature("Auto Reload", {
 -- Shots go through WeaponController's real fire closure (nativeFire) and the
 -- same Silent Aim hitsArray rewrite as Triggerbot / Auto Fire, aimed at the
 -- attacker when they are actually visible from the real bullet origin.
+-- (Scoped in do..end so its locals are upvalues instead of main-chunk registers.)
 -- =========================
+do
 STATE.defenseStats = STATE.defenseStats or { triggers = 0, cancels = 0, switches = 0, reloads = 0, shots = 0 }
 STATE.defenseUntil = STATE.defenseUntil or 0
 STATE.defenseTarget = STATE.defenseTarget or nil
