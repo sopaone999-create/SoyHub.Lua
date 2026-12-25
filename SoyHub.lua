@@ -4413,8 +4413,6 @@ OPTS = {
 	wallbang = false,
 	hitboxExpand = 10,
 	hbeBone = "Head",
-	hitboxVisual = false,
-	hitboxVisualTransparency = 0.35,
 	hitboxChams = false,
 	hitboxChamsTransparency = 0.55,
 	instaHit = false,
@@ -5884,9 +5882,9 @@ registerFeature("Hitbox Expander (HBE)", {
 	-- made Roblox stop applying CFrame/position replication to those characters:
 	-- everyone hunched up with giant/offset heads and froze in place on both the
 	-- world and ESP until panic restored the original sizes. Aim/FOV scoring,
-	-- crosshair hit-testing, Visualise Hitbox and Hitbox Chams all compute the
-	-- expanded size mathematically, and Silent Aim sends the server-valid surface
-	-- point on the original part, so no workspace mutation is needed.
+	-- crosshair hit-testing and Hitbox Chams all compute the expanded size
+	-- mathematically, and Silent Aim sends the server-valid surface point on the
+	-- original part, so no workspace mutation is needed.
 	tick = function(dt, f)
 		-- Safety: undo any sizes left behind by an older build.
 		if next(hbeSaved) ~= nil then restoreHbe() end
