@@ -967,11 +967,11 @@ end
 -- Crisp, consistent typography across every tab (MacLib defaults are tiny).
 -- Sizes scale with the window; these are comfortable at the default 860x680.
 STATE.textSizeTargets = {
-	HeaderText = 13, ParagraphHeader = 13, ParagraphBody = 11,
-	SubLabel = 11, LabelText = 11, Subtitle = 11,
+	HeaderText = 13, ParagraphHeader = 13, ParagraphBody = 12,
+	SubLabel = 12, LabelText = 12, Subtitle = 12,
 	ToggleName = 13, ButtonInteract = 13,
-	DropdownName = 12, SliderName = 12, SliderValue = 11,
-	OptionName = 12, KeybindName = 11, InputField = 12, SearchBox = 12,
+	DropdownName = 13, SliderName = 13, SliderValue = 11,
+	OptionName = 13, KeybindName = 13, InputField = 12, SearchBox = 12,
 }
 
 local function styleObject(obj, base)
@@ -996,12 +996,48 @@ local function styleObject(obj, base)
 		sharp(obj)
 		return
 	end
+	-- Paragraph blocks use the same 8px left/right inset as their underline,
+	-- so wrapped text never juts past the divider/section edge.
+	if obj:IsA("Frame") and obj.Name == "Paragraph" then
+		local pad = obj:FindFirstChild("SoyHubParagraphPadding")
+		if not pad then
+			pad = Instance.new("UIPadding")
+			pad.Name = "SoyHubParagraphPadding"
+			pad.Parent = obj
+		end
+		setIfChanged(pad, "PaddingLeft", UDim.new(0, 8))
+		setIfChanged(pad, "PaddingRight", UDim.new(0, 8))
+	end
+	-- Header rows: keep breathing room below text so descenders never touch
+	-- the underline, and align text with the left edge of that line.
+	if obj:IsA("Frame") and obj.Name == "Header" then
+		local pad = obj:FindFirstChildOfClass("UIPadding")
+		if pad then setIfChanged(pad, "PaddingBottom", UDim.new(0, 10)) end
+		local hdiv = obj:FindFirstChild("SoyHubHeaderDivider")
+		if not hdiv then
+			hdiv = Instance.new("Frame")
+			hdiv.Name = "SoyHubHeaderDivider"
+			hdiv.BorderSizePixel = 0
+			hdiv.ZIndex = 2
+			hdiv.Parent = obj
+		end
+		setIfChanged(hdiv, "Position", UDim2.new(0, 8, 1, 5))
+		setIfChanged(hdiv, "Size", UDim2.new(1, -16, 0, 1))
+		setIfChanged(hdiv, "BackgroundColor3", lightGreen())
+		setIfChanged(hdiv, "BackgroundTransparency", 0.42)
+	end
+	if obj.Name == "ButtonImage" and obj:IsA("ImageLabel") then
+		setIfChanged(obj, "AnchorPoint", Vector2.new(1, 0.5))
+		setIfChanged(obj, "Position", UDim2.new(1, -8, 0.5, 0))
+	end
 	if obj:IsA("ImageButton") and obj.Name == "Toggle" and obj.Parent and obj.Parent.Name == "Toggle" then
 		for _, c in ipairs(obj:GetChildren()) do
 			if c:IsA("UICorner") then pcall(function() c:Destroy() end) end
 		end
 		setIfChanged(obj, "Image", "")
-		setIfChanged(obj, "Size", UDim2.fromOffset(28, 18))
+		setIfChanged(obj, "AnchorPoint", Vector2.new(1, 0.5))
+		setIfChanged(obj, "Position", UDim2.new(1, -8, 0.5, 0))
+		setIfChanged(obj, "Size", UDim2.fromOffset(26, 16))
 		paintSwitch(obj)
 		return
 	end
@@ -1168,6 +1204,8 @@ local function styleObject(obj, base)
 			local up = string.upper(raw)
 			if raw ~= up then setIfChanged(obj, "Text", up) end
 			setIfChanged(obj, "TextXAlignment", Enum.TextXAlignment.Left)
+			setIfChanged(obj, "Position", UDim2.new(0, 8, 0, 0))
+			setIfChanged(obj, "Size", UDim2.new(1, -16, 0, 0))
 		end
 		if targetSize then
 			setIfChanged(obj, "TextSize", targetSize)
