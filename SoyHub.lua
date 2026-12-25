@@ -9800,10 +9800,13 @@ do
 					if STATE.internalFire then
 						return orig(self, table.unpack(args, 1, #args))
 					end
-					if (silent or insta or wall or magic or manip) and typeof(args[2]) == "Vector3" and hitsArray then
+					-- Damage Defense overrides acquisition while it is returning fire
+					-- (attacker outside the FOV circle still gets aimed at).
+					local defenseBest = STATE.getDefenseActiveTarget and STATE.getDefenseActiveTarget() or nil
+					if (silent or insta or wall or magic or manip or defenseBest) and typeof(args[2]) == "Vector3" and hitsArray then
 						local origin = args[2]
 						local mp = UserInputService:GetMouseLocation()
-						local best = STATE.smartSilentTarget(mp)
+						local best = defenseBest or STATE.smartSilentTarget(mp)
 						if not best and currentAim and currentAim.part and currentAim.part.Parent then
 							best = currentAim
 						end
