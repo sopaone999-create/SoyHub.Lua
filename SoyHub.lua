@@ -1851,31 +1851,34 @@ local function enforceDropdownChecks(base)
 				end
 				local list = dd:FindFirstChild("DropdownFrame")
 				if list then
-					for _, opt in ipairs(list:GetDescendants()) do
-						if opt.Name == "Option" then
+					for _, opt in ipairs(list:GetChildren()) do
+						if opt:IsA("TextButton") and opt.Name == "Option" then
 							local optName = opt:FindFirstChild("OptionName")
 							local check = opt:FindFirstChild("Checkmark")
 							local isSel = optName and selected[string.match(tostring(optName.Text or ""), "^%s*(.-)%s*$")] == true
 							if check and check:IsA("TextLabel") then
 								local wantT = isSel and 0 or 1
 								if check.TextTransparency ~= wantT then check.TextTransparency = wantT end
-								-- Same width even when hidden so every option label starts in the same column.
-								if check.Size.X.Offset ~= 12 then check.Size = UDim2.new(0, 12, 0, 0) end
+								-- Deliberately do NOT write Checkmark.Size: MacLib tweens its
+								-- width to animate the tick. Option labels are decoupled from
+								-- that tween below (the option UIListLayout is removed).
 							end
 							if optName and optName:IsA("TextLabel") then
 								local wantT = isSel and 0.2 or 0.5
 								if optName.TextTransparency ~= wantT then optName.TextTransparency = wantT end
-								-- Fixed label column: selected/unselected options stay aligned.
+								-- Fixed label column, independent of the animated checkmark.
 								setIfChanged(optName, "AnchorPoint", Vector2.new(0, 0.5))
 								setIfChanged(optName, "Position", UDim2.new(0, 22, 0.5, 0))
 								setIfChanged(optName, "TextXAlignment", Enum.TextXAlignment.Left)
 								local rw = opt.AbsoluteSize.X
 								if rw < 80 then rw = 255 end
-								fitTextSize(optName, 13, 11, math.max(80, rw - 36), 6)
+								fitTextSize(optName, 13, 11, math.max(80, rw - 50), 2)
 							end
+							dressDropdownOption(opt)
 						end
 					end
 				end
+				dressDropdownWidget(dd)
 			end
 		end
 	end
@@ -1891,7 +1894,7 @@ local function normalizeElementLayout(base)
 			setIfChanged(d, "PaddingRight", UDim.new(0, 8))
 		elseif d:IsA("Frame") and d.Name == "Section" then
 			for _, row in ipairs(d:GetChildren()) do
-				if row:IsA("Frame") and optionKinds[row.Name] then
+				if row:IsA("Frame") and optionKinds[row.Name] and row.Name ~= "Dropdown" then
 					local div = row:FindFirstChild("SoyHubDivider")
 					if not div then
 						div = Instance.new("Frame")
@@ -1931,18 +1934,18 @@ local function normalizeElementLayout(base)
 			end
 			if badge then
 				setIfChanged(badge, "AnchorPoint", Vector2.new(1, 0.5))
-				setIfChanged(badge, "Position", UDim2.new(1, -40, 0.5, 0))
+				setIfChanged(badge, "Position", UDim2.new(1, SWITCH_BADGE_RIGHT, 0.5, 0))
 				setIfChanged(badge, "Size", UDim2.fromOffset(40, 18))
 				setIfChanged(badge, "TextSize", 9.5)
 			end
 			if sw and sw:IsA("GuiObject") then
 				setIfChanged(sw, "AnchorPoint", Vector2.new(1, 0.5))
-				setIfChanged(sw, "Position", UDim2.new(1, -8, 0.5, 0))
-				setIfChanged(sw, "Size", UDim2.fromOffset(26, 16))
+				setIfChanged(sw, "Position", UDim2.new(1, SWITCH_RIGHT, 0.5, 0))
+				setIfChanged(sw, "Size", UDim2.fromOffset(SWITCH_W, SWITCH_H))
 			end
 			if nameObj then
 				local startX = icon and 27 or 8
-				local reserve = badge and (83 + startX) or (38 + startX)
+				local reserve = badge and (SWITCH_BADGE_RESERVE + startX) or (SWITCH_LABEL_RESERVE + startX)
 				setIfChanged(nameObj, "AnchorPoint", Vector2.new(0, 0.5))
 				setIfChanged(nameObj, "Position", UDim2.new(0, startX, 0.5, 0))
 				setIfChanged(nameObj, "Size", UDim2.new(1, -reserve, 1, 0))
@@ -1999,11 +2002,13 @@ local function normalizeElementLayout(base)
 				if rw < 80 then rw = 271 end
 				fitTextSize(d, 13, 11, math.max(80, rw - 36), 0)
 			elseif d.Name == "OptionName" then
+				setIfChanged(d, "AnchorPoint", Vector2.new(0, 0.5))
+				setIfChanged(d, "Position", UDim2.new(0, 22, 0.5, 0))
 				setIfChanged(d, "TextWrapped", false)
 				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
 				local rw = d.Parent and d.Parent.AbsoluteSize.X or 0
 				if rw < 80 then rw = 255 end
-				fitTextSize(d, 13, 11, math.max(80, rw - 36), 6)
+				fitTextSize(d, 13, 11, math.max(80, rw - 50), 2)
 			elseif d.Name == "InputField" or d.Name == "SearchBox" then
 				setIfChanged(d, "TextWrapped", false)
 				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
@@ -2013,6 +2018,8 @@ local function normalizeElementLayout(base)
 				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
 				fitTextSize(d, 11, 10, nil, 4)
 			elseif d.Name == "Checkmark" then
+				setIfChanged(d, "AnchorPoint", Vector2.new(0, 0.5))
+				setIfChanged(d, "Position", UDim2.new(0, 0, 0.5, 0))
 				setIfChanged(d, "TextSize", 13)
 				setIfChanged(d, "TextColor3", lightGreen())
 			elseif d.Name == "ParagraphBody" or d.Name == "SubLabel" or d.Name == "LabelText" then
@@ -2030,6 +2037,15 @@ local function normalizeElementLayout(base)
 			elseif d.Name == "SliderValue" then
 				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Right)
 			end
+		end
+	end
+	for _, d in ipairs(base:GetDescendants()) do
+		if d:IsA("Frame") and d.Name == "Dropdown" then
+			pcall(dressDropdownWidget, d)
+		elseif d:IsA("TextButton") and d.Name == "Option" then
+			pcall(dressDropdownOption, d)
+		elseif d:IsA("ImageButton") and d.Name == "Toggle" and d.Parent and d.Parent.Name == "Toggle" then
+			pcall(paintSwitch, d)
 		end
 	end
 	normalizeSpacing(base)
