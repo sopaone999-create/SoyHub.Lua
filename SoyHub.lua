@@ -1078,7 +1078,7 @@ local function styleObject(obj, base)
 			setIfChanged(obj, "TextColor3", lightGreen())
 		elseif obj.Name == "ToggleName" or obj.Name == "DropdownName" or obj.Name == "SliderName"
 			or obj.Name == "ButtonInteract" or obj.Name == "OptionName" or obj.Name == "KeybindName" then
-			setIfChanged(obj, "TextColor3", (appearance.text or Color3.fromRGB(220,255,228)):Lerp(appearance.accent or Color3.fromRGB(92,255,138), 0.22))
+			setIfChanged(obj, "TextColor3", (appearance.text or Color3.fromRGB(220,255,228)):Lerp(appearance.accent or Color3.fromRGB(92,255,138), 0.14))
 		end
 		pcall(function()
 			if obj.Name == "CurrentTab" or obj.Name == "Title" or obj.Name == "HeaderText" then
