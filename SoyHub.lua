@@ -1983,6 +1983,7 @@ local function applyAppearance()
 		end
 	end
 	refreshCustomControls()
+	if STATE.styleGlobalPalette then pcall(STATE.styleGlobalPalette) end
 	enforceDropdownChecks(base)
 	if STATE.refreshAllBadges and (STATE.lastBadgeRefresh or 0) + 1.2 < os.clock() then
 		STATE.lastBadgeRefresh = os.clock()
