@@ -1393,6 +1393,13 @@ local function enforceDropdownChecks(base)
 							if optName and optName:IsA("TextLabel") then
 								local wantT = isSel and 0.2 or 0.5
 								if optName.TextTransparency ~= wantT then optName.TextTransparency = wantT end
+								-- Fixed label column: selected/unselected options stay aligned.
+								setIfChanged(optName, "AnchorPoint", Vector2.new(0, 0.5))
+								setIfChanged(optName, "Position", UDim2.new(0, 22, 0.5, 0))
+								setIfChanged(optName, "TextXAlignment", Enum.TextXAlignment.Left)
+								local rw = opt.AbsoluteSize.X
+								if rw < 80 then rw = 255 end
+								fitTextSize(optName, 13, 11, math.max(80, rw - 36), 6)
 							end
 						end
 					end
@@ -1462,16 +1469,18 @@ local function normalizeElementLayout(base)
 				setIfChanged(sw, "Size", UDim2.fromOffset(26, 16))
 			end
 			if nameObj then
+				local startX = icon and 27 or 8
+				local reserve = badge and (83 + startX) or (38 + startX)
 				setIfChanged(nameObj, "AnchorPoint", Vector2.new(0, 0.5))
-				setIfChanged(nameObj, "Position", UDim2.new(0, icon and 27 or 8, 0.5, 0))
-				setIfChanged(nameObj, "Size", UDim2.new(1, -110, 1, 0))
+				setIfChanged(nameObj, "Position", UDim2.new(0, startX, 0.5, 0))
+				setIfChanged(nameObj, "Size", UDim2.new(1, -reserve, 1, 0))
 				setIfChanged(nameObj, "TextWrapped", false)
 				setIfChanged(nameObj, "TextXAlignment", Enum.TextXAlignment.Left)
 				setIfChanged(nameObj, "TextYAlignment", Enum.TextYAlignment.Center)
 				pcall(function() setIfChanged(nameObj, "TextTruncate", Enum.TextTruncate.None) end)
 				local rowW = d.AbsoluteSize.X
 				if rowW < 80 then rowW = 271 end
-				fitTextSize(nameObj, 13, 11, math.max(80, rowW - 110), 2)
+				fitTextSize(nameObj, 13, 11, math.max(80, rowW - reserve), 2)
 			end
 		elseif d:IsA("ImageLabel") and d.Name == "DropdownImage" then
 			setIfChanged(d, "AnchorPoint", Vector2.new(1, 0))
@@ -1485,12 +1494,14 @@ local function normalizeElementLayout(base)
 		elseif isText(d) then
 			if d.Name == "DropdownName" then
 				setIfChanged(d, "AnchorPoint", Vector2.new(0, 0))
-				setIfChanged(d, "Position", UDim2.new(0, 10, 0, 0))
+				-- Dropdown content is already inset 8px by its UIPadding; keep the
+				-- value text on the same baseline as toggles, sliders and buttons.
+				setIfChanged(d, "Position", UDim2.new(0, 0, 0, 0))
 				-- leave a clear gap before the 3x3 grid dropdown icon (no overlap/squish)
-				setIfChanged(d, "Size", UDim2.new(1, -46, 0, 38))
+				setIfChanged(d, "Size", UDim2.new(1, -36, 0, 38))
 				setIfChanged(d, "TextWrapped", false)
 				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
-				fitTextSize(d, 13, 11, nil, 10)
+				fitTextSize(d, 13, 11, nil, 6)
 			elseif d.Name == "SliderName" then
 				setIfChanged(d, "AnchorPoint", Vector2.new(0, 0.5))
 				setIfChanged(d, "Position", UDim2.new(0, 8, 0.5, 0))
@@ -1518,7 +1529,9 @@ local function normalizeElementLayout(base)
 			elseif d.Name == "OptionName" then
 				setIfChanged(d, "TextWrapped", false)
 				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
-				fitTextSize(d, 13, 11, nil, 6)
+				local rw = d.Parent and d.Parent.AbsoluteSize.X or 0
+				if rw < 80 then rw = 255 end
+				fitTextSize(d, 13, 11, math.max(80, rw - 36), 6)
 			elseif d.Name == "InputField" or d.Name == "SearchBox" then
 				setIfChanged(d, "TextWrapped", false)
 				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
@@ -4357,7 +4370,11 @@ function refreshFeatureDisplay(f)
 		local nameObj = f.frame:FindFirstChild("ToggleName")
 		if nameObj and nameObj:IsA("TextLabel") then
 			nameObj.TextColor3 = f.active and appearance.text or appearance.text:Lerp(appearance.accent, 0.32)
-			fitTextSize(nameObj, 12, 9)
+			local startX = icon and 27 or 8
+			local reserve = badge and (83 + startX) or (38 + startX)
+			local rw = f.frame.AbsoluteSize.X
+			if rw < 80 then rw = 271 end
+			fitTextSize(nameObj, 13, 11, math.max(80, rw - reserve), 2)
 		end
 	end
 	if openFeature == f then updateModeMenuText() end
