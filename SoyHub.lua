@@ -1300,11 +1300,600 @@ local function updateCurrentTabLine(obj, line)
 	setIfChanged(line, "Visible", obj.Visible)
 end
 
-local function refreshTabHighlight()
+-- =========================
+-- Sidebar tabs: premium glass rows + sliding blurred glow-outline indicator
+-- Keeps MacLib's row size/spacing (205x34 rows, 15px gap, 22px icon tiles).
+-- =========================
+STATE.tabKit = (function()
+	local INDICATOR_X = 4
+	local INDICATOR_INSET_Y = 2
+	local ROW_H = 34
+	local ROW_STEP_FALLBACK = 49
+	local WHITE = Color3.new(1, 1, 1)
+	-- Target transparencies at full presence (like WidgetKit, layered alphas fake blur).
+	local ALPHA = {
+		farBg = 0.95, farStroke = 0.92,
+		midBg = 0.92, midStroke = 0.84,
+		nearBg = 0.88, nearStroke = 0.72,
+		fillBg = 0.52, fillStroke = 0.16,
+		shineBg = 0.80, railGlowBg = 0.82, railBg = 0.04,
+	}
+	local indicator = nil
+	local anim = { conn = nil, token = 0, curY = 0, presence = 0, targetY = 0 }
+	local T = { ready = false }
+
+	local function getPaths()
+		local base = getBase()
+		if not base then return nil end
+		local sidebar = base:FindFirstChild("Sidebar")
+		local sidebarGroup = sidebar and sidebar:FindFirstChild("SidebarGroup")
+		local tabSwitchers = sidebarGroup and sidebarGroup:FindFirstChild("TabSwitchers")
+		local scrolling = tabSwitchers and tabSwitchers:FindFirstChild("TabSwitchersScrollingFrame")
+		local section = scrolling and scrolling:FindFirstChild("Section")
+		local switchers = section and section:FindFirstChild("SectionTabSwitchers")
+		if not (section and switchers) then return nil end
+		return base, section, switchers
+	end
+
+	local function ensureCorner(obj, name, radius)
+		local c = obj:FindFirstChild(name)
+		if c and not c:IsA("UICorner") then c:Destroy(); c = nil end
+		if not c then
+			c = Instance.new("UICorner")
+			c.Name = name
+			c:SetAttribute("SoyHubDeco", true)
+			c.Parent = obj
+		end
+		setIfChanged(c, "CornerRadius", radius)
+		return c
+	end
+
+	local function ensureStroke(obj, name)
+		local st = obj:FindFirstChild(name)
+		if st and not st:IsA("UIStroke") then st:Destroy(); st = nil end
+		if not st then
+			st = Instance.new("UIStroke")
+			st.Name = name
+			st:SetAttribute("SoyHubDeco", true)
+			st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			st.Parent = obj
+		end
+		return st
+	end
+
+	local function ensureGlowLayer(parent, name, z, grow, radius)
+		local f = parent:FindFirstChild(name)
+		if f and not f:IsA("Frame") then f:Destroy(); f = nil end
+		if not f then
+			f = Instance.new("Frame")
+			f.Name = name
+			f:SetAttribute("SoyHubDeco", true)
+			f.BorderSizePixel = 0
+			f.AnchorPoint = Vector2.new(0.5, 0.5)
+			f.Position = UDim2.fromScale(0.5, 0.5)
+			f.BackgroundTransparency = 1
+			f.ZIndex = z
+			f.Parent = parent
+		end
+		setIfChanged(f, "Size", UDim2.new(1, grow, 1, grow))
+		setIfChanged(f, "ZIndex", z)
+		ensureCorner(f, name .. "Corner", UDim.new(0, radius))
+		local st = ensureStroke(f, name .. "Stroke")
+		return f, st
+	end
+
+	local function ensureIndicator(section)
+		local root = section:FindFirstChild("SoyHubTabIndicator")
+		if root and not root:IsA("Frame") then root:Destroy(); root = nil end
+		if not root then
+			root = Instance.new("Frame")
+			root.Name = "SoyHubTabIndicator"
+			root:SetAttribute("SoyHubDeco", true)
+			root.AnchorPoint = Vector2.new(0, 0)
+			root.Position = UDim2.new(0, INDICATOR_X, 0, anim.curY or 0)
+			root.Size = UDim2.new(1, -INDICATOR_X * 2, 0, 30)
+			root.BackgroundTransparency = 1
+			root.BorderSizePixel = 0
+			root.ZIndex = 0
+			root.Active = false
+			root.ClipsDescendants = false
+			root.Visible = false
+			root.Parent = section
+		end
+		if indicator and indicator.root == root and root.Parent == section then
+			return indicator
+		end
+		setIfChanged(root, "Position", UDim2.new(0, INDICATOR_X, 0, anim.curY or 0))
+		setIfChanged(root, "Size", UDim2.new(1, -INDICATOR_X * 2, 0, 30))
+		setIfChanged(root, "AnchorPoint", Vector2.new(0, 0))
+		setIfChanged(root, "ZIndex", 0)
+		setIfChanged(root, "Active", false)
+		setIfChanged(root, "ClipsDescendants", false)
+
+		local far, farStroke = ensureGlowLayer(root, "SoyHubTabGlowFar", 0, 8, 15)
+		local mid, midStroke = ensureGlowLayer(root, "SoyHubTabGlowMid", 1, 4, 12)
+		local near, nearStroke = ensureGlowLayer(root, "SoyHubTabGlowNear", 2, 2, 10)
+
+		local fill = root:FindFirstChild("SoyHubTabFill")
+		if fill and not fill:IsA("Frame") then fill:Destroy(); fill = nil end
+		if not fill then
+			fill = Instance.new("Frame")
+			fill.Name = "SoyHubTabFill"
+			fill:SetAttribute("SoyHubDeco", true)
+			fill.AnchorPoint = Vector2.new(0.5, 0.5)
+			fill.Position = UDim2.fromScale(0.5, 0.5)
+			fill.Size = UDim2.fromScale(1, 1)
+			fill.BorderSizePixel = 0
+			fill.ZIndex = 3
+			fill.ClipsDescendants = true
+			fill.BackgroundTransparency = 1
+			fill.Parent = root
+		end
+		setIfChanged(fill, "AnchorPoint", Vector2.new(0.5, 0.5))
+		setIfChanged(fill, "Position", UDim2.fromScale(0.5, 0.5))
+		setIfChanged(fill, "Size", UDim2.fromScale(1, 1))
+		setIfChanged(fill, "ZIndex", 3)
+		setIfChanged(fill, "ClipsDescendants", true)
+		ensureCorner(fill, "SoyHubTabFillCorner", UDim.new(0, 9))
+		local fillStroke = ensureStroke(fill, "SoyHubTabFillStroke")
+
+		local grad = fill:FindFirstChild("SoyHubTabFillGrad")
+		if grad and not grad:IsA("UIGradient") then grad:Destroy(); grad = nil end
+		if not grad then
+			grad = Instance.new("UIGradient")
+			grad.Name = "SoyHubTabFillGrad"
+			grad:SetAttribute("SoyHubDeco", true)
+			grad.Rotation = 90
+			grad.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(166, 171, 168)),
+			})
+			grad.Parent = fill
+		end
+
+		local shine = fill:FindFirstChild("SoyHubTabShine")
+		if shine and not shine:IsA("Frame") then shine:Destroy(); shine = nil end
+		if not shine then
+			shine = Instance.new("Frame")
+			shine.Name = "SoyHubTabShine"
+			shine:SetAttribute("SoyHubDeco", true)
+			shine.BorderSizePixel = 0
+			shine.AnchorPoint = Vector2.new(0, 0)
+			shine.Position = UDim2.new(0, 14, 0, 3)
+			shine.Size = UDim2.new(1, -28, 0, 1)
+			shine.BackgroundColor3 = WHITE
+			shine.ZIndex = 4
+			shine.Parent = fill
+			ensureCorner(shine, "SoyHubTabShineCorner", UDim.new(1, 0))
+		end
+		setIfChanged(shine, "AnchorPoint", Vector2.new(0, 0))
+		setIfChanged(shine, "Position", UDim2.new(0, 14, 0, 3))
+		setIfChanged(shine, "Size", UDim2.new(1, -28, 0, 1))
+
+		local railGlow = fill:FindFirstChild("SoyHubTabRailGlow")
+		if railGlow and not railGlow:IsA("Frame") then railGlow:Destroy(); railGlow = nil end
+		if not railGlow then
+			railGlow = Instance.new("Frame")
+			railGlow.Name = "SoyHubTabRailGlow"
+			railGlow:SetAttribute("SoyHubDeco", true)
+			railGlow.BorderSizePixel = 0
+			railGlow.AnchorPoint = Vector2.new(0, 0.5)
+			railGlow.Position = UDim2.new(0, 1, 0.5, 0)
+			railGlow.Size = UDim2.fromOffset(6, 18)
+			railGlow.ZIndex = 4
+			railGlow.Parent = fill
+			ensureCorner(railGlow, "SoyHubTabRailGlowCorner", UDim.new(1, 0))
+		end
+		setIfChanged(railGlow, "AnchorPoint", Vector2.new(0, 0.5))
+		setIfChanged(railGlow, "Position", UDim2.new(0, 1, 0.5, 0))
+		setIfChanged(railGlow, "Size", UDim2.fromOffset(6, 18))
+
+		local rail = fill:FindFirstChild("SoyHubTabRail")
+		if rail and not rail:IsA("Frame") then rail:Destroy(); rail = nil end
+		if not rail then
+			rail = Instance.new("Frame")
+			rail.Name = "SoyHubTabRail"
+			rail:SetAttribute("SoyHubDeco", true)
+			rail.BorderSizePixel = 0
+			rail.AnchorPoint = Vector2.new(0, 0.5)
+			rail.Position = UDim2.new(0, 3, 0.5, 0)
+			rail.Size = UDim2.fromOffset(2, 13)
+			rail.ZIndex = 5
+			rail.Parent = fill
+			ensureCorner(rail, "SoyHubTabRailCorner", UDim.new(1, 0))
+		end
+		setIfChanged(rail, "AnchorPoint", Vector2.new(0, 0.5))
+		setIfChanged(rail, "Position", UDim2.new(0, 3, 0.5, 0))
+		setIfChanged(rail, "Size", UDim2.fromOffset(2, 13))
+
+		indicator = {
+			root = root,
+			far = far, farStroke = farStroke,
+			mid = mid, midStroke = midStroke,
+			near = near, nearStroke = nearStroke,
+			fill = fill, fillStroke = fillStroke, grad = grad,
+			shine = shine, railGlow = railGlow, rail = rail,
+		}
+		return indicator
+	end
+
+	local function recolorIndicator()
+		local p = indicator
+		if not p then return end
+		local accent = appearance.accent or Color3.fromRGB(92, 255, 138)
+		local input = appearance.input or Color3.fromRGB(16, 30, 22)
+		setIfChanged(p.far, "BackgroundColor3", accent)
+		setIfChanged(p.farStroke, "Color", accent)
+		setIfChanged(p.farStroke, "Thickness", 3)
+		setIfChanged(p.mid, "BackgroundColor3", accent:Lerp(WHITE, 0.05))
+		setIfChanged(p.midStroke, "Color", accent:Lerp(WHITE, 0.08))
+		setIfChanged(p.midStroke, "Thickness", 2.4)
+		setIfChanged(p.near, "BackgroundColor3", accent:Lerp(WHITE, 0.08))
+		setIfChanged(p.nearStroke, "Color", accent:Lerp(WHITE, 0.12))
+		setIfChanged(p.nearStroke, "Thickness", 1.8)
+		setIfChanged(p.fill, "BackgroundColor3", accent:Lerp(input, 0.83))
+		setIfChanged(p.fillStroke, "Color", accent:Lerp(WHITE, 0.20))
+		setIfChanged(p.fillStroke, "Thickness", 1.25)
+		setIfChanged(p.shine, "BackgroundColor3", WHITE)
+		setIfChanged(p.railGlow, "BackgroundColor3", accent)
+		setIfChanged(p.rail, "BackgroundColor3", accent:Lerp(WHITE, 0.20))
+	end
+
+	local function applyIndicatorVisual(y, presence, boost)
+		local p = indicator
+		if not p then return end
+		presence = math.clamp(presence or 1, 0, 1)
+		boost = boost or 0
+		p.root.Position = UDim2.new(0, INDICATOR_X, 0, y or 0)
+		p.root.Visible = presence > 0.001
+		local function tOf(target, flare)
+			local op = (1 - target) * presence * (flare or 1)
+			return 1 - math.clamp(op, 0, 1)
+		end
+		local flare = 1 + 0.38 * boost
+		p.far.BackgroundTransparency = tOf(ALPHA.farBg, 1 + 0.10 * boost)
+		p.farStroke.Transparency = tOf(ALPHA.farStroke, flare)
+		p.mid.BackgroundTransparency = tOf(ALPHA.midBg, 1 + 0.10 * boost)
+		p.midStroke.Transparency = tOf(ALPHA.midStroke, flare)
+		p.near.BackgroundTransparency = tOf(ALPHA.nearBg, 1 + 0.12 * boost)
+		p.nearStroke.Transparency = tOf(ALPHA.nearStroke, flare)
+		p.fill.BackgroundTransparency = tOf(ALPHA.fillBg, 1)
+		p.fillStroke.Transparency = tOf(ALPHA.fillStroke, 1 + 0.25 * boost)
+		p.shine.BackgroundTransparency = tOf(ALPHA.shineBg, 1)
+		p.railGlow.BackgroundTransparency = tOf(ALPHA.railGlowBg, 1 + 0.20 * boost)
+		p.rail.BackgroundTransparency = tOf(ALPHA.railBg, 1)
+	end
+
+	local function stopAnim()
+		anim.token = anim.token + 1
+		if anim.conn then
+			pcall(function() anim.conn:Disconnect() end)
+			anim.conn = nil
+		end
+	end
+
+	local function startAnim(fromY, toY, fromP, toP, dur, boostMax)
+		stopAnim()
+		local token = anim.token
+		local t0 = os.clock()
+		anim.curY = fromY
+		anim.presence = fromP
+		anim.targetY = toY
+		local conn
+		local function step()
+			if token ~= anim.token then return end
+			local t = (os.clock() - t0) / math.max(dur, 0.01)
+			if t >= 1 then
+				anim.curY = toY
+				anim.presence = toP
+				applyIndicatorVisual(toY, toP, 0)
+				if anim.conn then
+					pcall(function() anim.conn:Disconnect() end)
+					anim.conn = nil
+				end
+				return
+			end
+			local u = 1 - t
+			local slideE = 1 - u * u * u
+			local fadeE = 0.5 - 0.5 * math.cos(math.pi * t)
+			local y = fromY + (toY - fromY) * slideE
+			local pr = fromP + (toP - fromP) * fadeE
+			local boost = (boostMax or 0) * math.sin(math.pi * t)
+			anim.curY = y
+			anim.presence = pr
+			applyIndicatorVisual(y, pr, boost)
+		end
+		conn = RunService.Heartbeat:Connect(step)
+		anim.conn = conn
+		step()
+	end
+
+	local function orderedRows(switchers)
+		local list = {}
+		for i, tab in ipairs(switchers:GetChildren()) do
+			if tab:IsA("TextButton") and tab.Name == "TabSwitcher" then
+				list[#list + 1] = { tab = tab, order = tonumber(tab.LayoutOrder) or i, seq = i }
+			end
+		end
+		table.sort(list, function(a, b)
+			if a.order == b.order then return a.seq < b.seq end
+			return a.order < b.order
+		end)
+		local rows = {}
+		for i, e in ipairs(list) do rows[i] = e.tab end
+		return rows
+	end
+
+	local function rowLocalY(switchers, rows, tab)
+		local idx = 1
+		for i, t in ipairs(rows) do
+			if t == tab then idx = i break end
+		end
+		local spacing = 15
+		local list = switchers:FindFirstChildOfClass("UIListLayout")
+		if list and list:IsA("UIListLayout") then
+			spacing = (list.Padding and list.Padding.Offset) or 15
+		end
+		local padTop = 0
+		local pad = switchers:FindFirstChildOfClass("UIPadding")
+		if pad and pad:IsA("UIPadding") then
+			padTop = (pad.PaddingTop and pad.PaddingTop.Offset) or 0
+		end
+		local step = ROW_H + spacing
+		if step < 1 then step = ROW_STEP_FALLBACK end
+		return padTop + (idx - 1) * step
+	end
+
+	local function styleInfo()
+		local accent = appearance.accent or Color3.fromRGB(92, 255, 138)
+		local input = appearance.input or Color3.fromRGB(16, 30, 22)
+		local section = appearance.section or Color3.fromRGB(12, 22, 16)
+		local text = appearance.text or Color3.fromRGB(220, 255, 228)
+		local dim = appearance.dim or Color3.fromRGB(110, 160, 125)
+		local preset = UI_PRESETS[appearance.uiPreset]
+		return {
+			accent = accent, input = input, section = section, text = text, dim = dim,
+			tabSize = (preset and preset.tabSize) or 13,
+			font = getUIFont(appearance.uiFont),
+			activeLabel = lightGreen(),
+			hoverLabel = dim:Lerp(text, 0.46),
+		}
+	end
+
+	local function ensureWrapParts(wrap)
+		local corner = wrap:FindFirstChildOfClass("UICorner")
+		if not corner then
+			corner = Instance.new("UICorner")
+			corner.Parent = wrap
+		end
+		setIfChanged(corner, "CornerRadius", UDim.new(0.32, 0))
+		local stroke = ensureStroke(wrap, "SoyHubTabIconStroke")
+		local grad = wrap:FindFirstChild("SoyHubTabIconGrad")
+		if grad and not grad:IsA("UIGradient") then grad:Destroy(); grad = nil end
+		if not grad then
+			grad = Instance.new("UIGradient")
+			grad.Name = "SoyHubTabIconGrad"
+			grad:SetAttribute("SoyHubDeco", true)
+			grad.Rotation = 90
+			grad.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(176, 181, 178)),
+			})
+			grad.Parent = wrap
+		end
+		local shine = wrap:FindFirstChild("SoyHubTabIconShine")
+		if shine and not shine:IsA("Frame") then shine:Destroy(); shine = nil end
+		if not shine then
+			shine = Instance.new("Frame")
+			shine.Name = "SoyHubTabIconShine"
+			shine:SetAttribute("SoyHubDeco", true)
+			shine.BorderSizePixel = 0
+			shine.AnchorPoint = Vector2.new(0, 0)
+			shine.Position = UDim2.new(0, 4, 0, 2)
+			shine.Size = UDim2.new(1, -8, 0, 1)
+			shine.BackgroundColor3 = WHITE
+			shine.ZIndex = 1
+			shine.Parent = wrap
+			ensureCorner(shine, "SoyHubTabIconShineCorner", UDim.new(1, 0))
+		end
+		return stroke, shine
+	end
+
+	local function paintRow(tab, nameObj, active, hover, st)
+		st = st or styleInfo()
+		-- Strip MacLib's sharp rectangular row tint/box: the floating glow pill is the highlight now.
+		setIfChanged(tab, "BackgroundTransparency", 1)
+		setIfChanged(tab, "AutoButtonColor", false)
+		setIfChanged(tab, "Size", UDim2.new(1, 0, 0, ROW_H))
+		setIfChanged(tab, "AutomaticSize", Enum.AutomaticSize.None)
+		setIfChanged(tab, "ClipsDescendants", false)
+		local rowStroke = tab:FindFirstChild("TabSwitcherUIStroke")
+		if rowStroke and rowStroke:IsA("UIStroke") then
+			setIfChanged(rowStroke, "ApplyStrokeMode", Enum.ApplyStrokeMode.Border)
+			setIfChanged(rowStroke, "Transparency", 1)
+			setIfChanged(rowStroke, "Thickness", 1)
+			setIfChanged(rowStroke, "Color", st.accent)
+		end
+
+		local wrap = tab:FindFirstChild("SoyHubTabIconWrap")
+		if (not wrap) and nameObj then
+			pcall(setupTabIcon, tab, tostring(nameObj.Text or ""))
+			wrap = tab:FindFirstChild("SoyHubTabIconWrap")
+		end
+		if wrap and wrap:IsA("Frame") then
+			local stroke, shine = ensureWrapParts(wrap)
+			local bg, bgT, sCol, sT, sTh, iconCol, shineT
+			if active then
+				bg = st.accent:Lerp(st.input, 0.64)
+				bgT = 0.05
+				sCol = st.accent:Lerp(WHITE, 0.18)
+				sT = 0.06
+				sTh = 1.25
+				iconCol = (st.text:Lerp(WHITE, 0.34)):Lerp(st.accent, 0.16)
+				shineT = 0.50
+			elseif hover then
+				bg = st.input:Lerp(st.accent, 0.18)
+				bgT = 0.10
+				sCol = st.accent:Lerp(st.text, 0.10)
+				sT = 0.28
+				sTh = 1.1
+				iconCol = st.text:Lerp(st.accent, 0.20)
+				shineT = 0.74
+			else
+				bg = st.input:Lerp(st.section, 0.34)
+				bgT = 0.24
+				sCol = st.accent:Lerp(st.input, 0.64)
+				sT = 0.60
+				sTh = 1
+				iconCol = st.dim:Lerp(st.accent, 0.12)
+				shineT = 0.88
+			end
+			setIfChanged(wrap, "BackgroundColor3", bg)
+			setIfChanged(wrap, "BackgroundTransparency", bgT)
+			if stroke then
+				setIfChanged(stroke, "Color", sCol)
+				setIfChanged(stroke, "Transparency", sT)
+				setIfChanged(stroke, "Thickness", sTh)
+			end
+			if shine then setIfChanged(shine, "BackgroundTransparency", shineT) end
+			local icon = wrap:FindFirstChild("SoyHubTabIcon")
+			if icon and icon:IsA("ImageLabel") then
+				setIfChanged(icon, "ImageTransparency", 0)
+				setIfChanged(icon, "ImageColor3", iconCol)
+			end
+		end
+
+		if nameObj and nameObj:IsA("TextLabel") then
+			setIfChanged(nameObj, "TextTransparency", 0)
+			setIfChanged(nameObj, "TextWrapped", false)
+			pcall(function() setIfChanged(nameObj, "TextTruncate", Enum.TextTruncate.None) end)
+			setIfChanged(nameObj, "TextXAlignment", Enum.TextXAlignment.Left)
+			setIfChanged(nameObj, "TextYAlignment", Enum.TextYAlignment.Center)
+			setIfChanged(nameObj, "AutomaticSize", Enum.AutomaticSize.None)
+			pcall(function() setIfChanged(nameObj, "Font", st.font) end)
+			setIfChanged(nameObj, "TextSize", st.tabSize)
+			local labelCol = active and st.activeLabel or (hover and st.hoverLabel or st.dim)
+			setIfChanged(nameObj, "TextColor3", labelCol)
+		end
+	end
+
+	function T.sync(activeName, animate)
+		local base, section, switchers = getPaths()
+		if not (base and section and switchers) then return end
+		activeName = tostring(activeName or activeTabName or "Menu")
+		local p = ensureIndicator(section)
+		recolorIndicator()
+		local st = styleInfo()
+		local rows = orderedRows(switchers)
+		local activeTab = nil
+		local activeLower = string.lower(activeName)
+		for _, tab in ipairs(rows) do
+			local n = tab:FindFirstChild("TabSwitcherName")
+			if n then
+				local active = string.lower(tostring(n.Text or "")) == activeLower
+				if active then activeTab = tab end
+				paintRow(tab, n, active, tab:GetAttribute("SoyHubTabHover") == true, st)
+			end
+		end
+		if not activeTab then return end
+		local targetY = rowLocalY(switchers, rows, activeTab) + INDICATOR_INSET_Y
+		anim.targetY = targetY
+		if not T.ready then
+			stopAnim()
+			anim.curY = targetY
+			anim.presence = 0
+			p.root.Visible = false
+			applyIndicatorVisual(targetY, 0, 0)
+			return
+		end
+		if animate then
+			local fromY = anim.curY or targetY
+			local dist = math.abs(targetY - fromY)
+			if dist < 0.25 then
+				if anim.conn then
+					stopAnim()
+					anim.curY = targetY
+					anim.presence = 1
+					applyIndicatorVisual(targetY, 1, 0)
+				end
+				return
+			end
+			local rowDist = dist / ROW_STEP_FALLBACK
+			local dur = 0.22 + math.min(0.15, rowDist * 0.025)
+			startAnim(fromY, targetY, 1, 1, dur, 1)
+		elseif anim.conn then
+			-- Keep the glide going; colors were just refreshed.
+			return
+		else
+			anim.curY = targetY
+			anim.presence = 1
+			applyIndicatorVisual(targetY, 1, 0)
+		end
+	end
+
+	function T.hover(tab)
+		if not tab or not tab.Parent then return end
+		local n = tab:FindFirstChild("TabSwitcherName")
+		if not n then return end
+		local active = string.lower(tostring(n.Text or "")) == string.lower(tostring(activeTabName or "Menu"))
+		paintRow(tab, n, active, tab:GetAttribute("SoyHubTabHover") == true, styleInfo())
+	end
+
+	function T.playIntro()
+		local base, section, switchers = getPaths()
+		if not (section and switchers) then return end
+		local activeName = tostring(activeTabName or "Menu")
+		if T.ready then
+			T.sync(activeName, false)
+			return
+		end
+		T.sync(activeName, false)
+		local p = ensureIndicator(section)
+		local rows = orderedRows(switchers)
+		local activeTab = nil
+		local activeLower = string.lower(activeName)
+		for _, tab in ipairs(rows) do
+			local n = tab:FindFirstChild("TabSwitcherName")
+			if n and string.lower(tostring(n.Text or "")) == activeLower then activeTab = tab break end
+		end
+		if not activeTab then return end
+		local targetY = rowLocalY(switchers, rows, activeTab) + INDICATOR_INSET_Y
+		local prevName = STATE.prevActiveTabName
+		STATE.prevActiveTabName = nil
+		local prevY = nil
+		if type(prevName) == "string" and prevName ~= "" and string.lower(prevName) ~= activeLower then
+			local prevLower = string.lower(prevName)
+			for _, tab in ipairs(rows) do
+				local n = tab:FindFirstChild("TabSwitcherName")
+				if n and string.lower(tostring(n.Text or "")) == prevLower then
+					prevY = rowLocalY(switchers, rows, tab) + INDICATOR_INSET_Y
+					break
+				end
+			end
+		end
+		T.ready = true
+		anim.targetY = targetY
+		p.root.Visible = true
+		if prevY and math.abs(prevY - targetY) > 0.5 then
+			local rowDist = math.abs(prevY - targetY) / ROW_STEP_FALLBACK
+			local dur = 0.44 + math.min(0.12, rowDist * 0.018)
+			startAnim(prevY, targetY, 0, 1, dur, 0.70)
+		else
+			startAnim(targetY - 5, targetY, 0, 1, 0.42, 0.35)
+		end
+	end
+
+	function T.stop()
+		stopAnim()
+		indicator = nil
+	end
+
+	return T
+end)()
+
+local function refreshTabHighlight(animate)
 	local base = getBase()
 	if not base then return end
-	local preset = UI_PRESETS[appearance.uiPreset]
-	local headerTint = lightGreen()
 	local ct = base:FindFirstChild("Content")
 		and base.Content:FindFirstChild("Topbar")
 		and base.Content.Topbar:FindFirstChild("Elements")
@@ -1316,47 +1905,8 @@ local function refreshTabHighlight()
 		local line = parent and parent:FindFirstChild("SoyHubCurrentTabLine")
 		updateCurrentTabLine(ct, line)
 	end
-	local sw = base:FindFirstChild("Sidebar")
-		and base.Sidebar:FindFirstChild("SidebarGroup")
-		and base.Sidebar.SidebarGroup:FindFirstChild("TabSwitchers")
-		and base.Sidebar.SidebarGroup.TabSwitchers:FindFirstChild("TabSwitchersScrollingFrame")
-		and base.Sidebar.SidebarGroup.TabSwitchers.TabSwitchersScrollingFrame:FindFirstChild("Section")
-		and base.Sidebar.SidebarGroup.TabSwitchers.TabSwitchersScrollingFrame.Section:FindFirstChild("SectionTabSwitchers")
-	if not sw then return end
-	for _, tab in ipairs(sw:GetChildren()) do
-		if tab:IsA("TextButton") then
-			local n = tab:FindFirstChild("TabSwitcherName")
-			local active = n and string.lower(n.Text) == string.lower(activeTabName)
-			-- Keep the active row tint in sync with the instant tab swap (no flicker / stale highlight).
-			local rowColor = active and accentMix(0.82) or (appearance.sidebar or Color3.fromRGB(8, 14, 11))
-			local rowT = appearance.glass and (active and 0.10 or 0.30) or 0
-			setIfChanged(tab, "BackgroundColor3", rowColor)
-			setIfChanged(tab, "BackgroundTransparency", rowT)
-			local stroke = tab:FindFirstChild("TabSwitcherUIStroke")
-			if stroke then
-				local col, th
-				if preset and preset.strokeTint then
-					col = active and appearance.accent or preset.strokeTint
-					th = active and 1.5 or 1
-				else
-					col = active and appearance.accent or appearance.accent:Lerp(appearance.section, 0.38)
-					th = active and 1.5 or 1
-				end
-				setIfChanged(stroke, "Color", col)
-				setIfChanged(stroke, "Thickness", th)
-				-- Only the active tab gets a subtle outline; inactive tabs stay clean.
-				-- Writing 0 for every tab draws top/bottom horizontal lines on all tabs.
-				setIfChanged(stroke, "Transparency", active and 0.35 or 1)
-			end
-			if n then setIfChanged(n, "TextColor3", active and (headerTint or appearance.text or Color3.fromRGB(220,255,228)) or (appearance.dim or Color3.fromRGB(110,160,125))) end
-			local wrap = tab:FindFirstChild("SoyHubTabIconWrap")
-			if wrap then
-				setIfChanged(wrap, "BackgroundColor3", active and (appearance.accent or Color3.fromRGB(92,255,138)):Lerp(appearance.input or Color3.fromRGB(16,30,22), 0.78) or (appearance.input or Color3.fromRGB(16,30,22)))
-				setIfChanged(wrap, "BackgroundTransparency", active and 0.10 or (appearance.glass and 0.30 or 0.12))
-			end
-			local icon = wrap and wrap:FindFirstChild("SoyHubTabIcon")
-			if icon then setIfChanged(icon, "ImageColor3", active and (appearance.text or Color3.fromRGB(220,255,228)):Lerp(appearance.accent or Color3.fromRGB(92,255,138), 0.10) or (appearance.dim or Color3.fromRGB(110,160,125))) end
-		end
+	if STATE.tabKit and STATE.tabKit.sync then
+		STATE.tabKit.sync(activeTabName, animate == true)
 	end
 end
 
