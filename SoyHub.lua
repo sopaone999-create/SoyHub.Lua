@@ -1217,7 +1217,7 @@ local function styleObject(obj, base)
 		structural, target, targetT = true, (active and accentMix(0.82) or appearance.sidebar), (appearance.glass and (active and 0.10 or 0.30) or 0)
 		-- keep tabs clean/readable
 		if obj:IsA("GuiObject") then
-			obj.Size = UDim2.new(1, 0, 0, 32)
+			obj.Size = UDim2.new(1, 0, 0, 34)
 			obj.AutomaticSize = Enum.AutomaticSize.None
 			obj.ClipsDescendants = false
 		end
