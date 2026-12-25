@@ -964,6 +964,16 @@ local function paintSwitch(sw)
 	end
 end
 
+-- Crisp, consistent typography across every tab (MacLib defaults are tiny).
+-- Sizes scale with the window; these are comfortable at the default 860x680.
+local TEXT_SIZE_TARGETS = {
+	HeaderText = 13, ParagraphHeader = 13, ParagraphBody = 11,
+	SubLabel = 11, LabelText = 11, Subtitle = 11,
+	ToggleName = 13, ButtonInteract = 13,
+	DropdownName = 12, SliderName = 12, SliderValue = 11,
+	OptionName = 12, KeybindName = 11, InputField = 12, SearchBox = 12,
+}
+
 local function styleObject(obj, base)
 	appearance.accent = appearance.accent or Color3.fromRGB(92,255,138)
 	appearance.sidebar = appearance.sidebar or Color3.fromRGB(8,14,11)
