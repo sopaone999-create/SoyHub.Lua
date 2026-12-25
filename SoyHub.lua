@@ -5722,6 +5722,12 @@ local function triggerbotTick(dt, f)
 		st.last = now
 		lastTrigger = now
 		nativeFire()
+		STATE.knockedShots = STATE.knockedShots or {}
+		table.insert(STATE.knockedShots, {
+			t = os.clock(), uid = uid, name = target.player.Name,
+			hp = hp, shot = st.shots, phase = st.dryRounds or 0,
+		})
+		if #STATE.knockedShots > 30 then table.remove(STATE.knockedShots, 1) end
 		return
 	end
 	local trigDelay = OPTS.triggerDelay or 45
@@ -9378,6 +9384,8 @@ do
 												dir = {dir.X, dir.Y, dir.Z},
 												angleDeg = look and math.deg(math.acos(math.clamp(dot, -1, 1))) or nil,
 												bestVis = best and best.visible, bestTarget = best and best.target and best.target.Name,
+												player = best and best.target and best.target.player and best.target.player.Name or nil,
+												knocked = best and best.target and best.target.knocked == true or false,
 											}
 										end)
 									end
