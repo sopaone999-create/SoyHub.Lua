@@ -172,8 +172,9 @@ end
 
 local EXECUTOR_NAME = detectExecutor()
 
--- Slim, tall default. Menu tab has size adjuster just in case.
-local DEFAULT_W, DEFAULT_H = 720, 620
+-- Spacious, clean default so two columns and feature names never feel cramped.
+-- Menu tab still has width / height / scale sliders if you want it different.
+local DEFAULT_W, DEFAULT_H = 860, 680
 
 -- =========================
 -- GAME DETECT + LAUNCHER (pick before hub opens)
