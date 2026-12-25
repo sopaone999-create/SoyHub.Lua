@@ -1277,6 +1277,7 @@ return {
 }
 end)()
 
+local WHITE = Color3.new(1, 1, 1)
 local currentTabLineWidth = 0
 local function updateCurrentTabLine(obj, line)
 	if not obj or not line then return end
