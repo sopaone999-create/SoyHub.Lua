@@ -5911,13 +5911,11 @@ combatLeft:Dropdown({
 	end,
 }, "HitboxBones")
 
--- NOTE: the 2D projected hitbox box ("Visualise Hitbox" lines/squares) was
--- removed on request. HBE visuals are now only "Visualise Hitbox Chams" (3D
--- BoxHandleAdornment over the virtually expanded part). Configs that still
--- reference the removed feature/slider load cleanly because unknown entries
--- are ignored by loadSlot.
-
--- 3D chams over the enlarged parts (BoxHandleAdornment, see-through walls).
+-- HBE visuals are ONLY the hitbox chams (transparent 3D box over each selected
+-- HBE bone at its expanded size). The old 2D projected hitbox boxes were
+-- removed completely and must never come back. Internal feature id stays
+-- "Visualise Hitbox Chams" so existing saved configs keep restoring it; the
+-- menu shows the short name "Hitbox Chams".
 local hbChamsObjs = {}
 local function clearHitboxChams()
 	for _, obj in pairs(hbChamsObjs) do
@@ -5926,7 +5924,7 @@ local function clearHitboxChams()
 	table.clear(hbChamsObjs)
 end
 registerFeature("Visualise Hitbox Chams", {
-	name = "Visualise Hitbox Chams", section = combatLeft, icon = ICON.chams,
+	name = "Hitbox Chams", section = combatLeft, icon = ICON.chams,
 	mode = "Toggle",
 	apply = function(on) if not on then clearHitboxChams() end end,
 	tick = function(dt, f)
