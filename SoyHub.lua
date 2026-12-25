@@ -5675,6 +5675,51 @@ local function triggerbotTick(dt, f)
 	local hittable = (aim and aim.visible == true) or crosshairOnTarget(c, mp)
 	if not hittable then return end
 	local now = os.clock() * 1000
+	-- Knocked / downed target: finish with a short 2-bullet burst (health is 1,
+	-- so the first hit normally kills). Never hold the trigger and dump a whole
+	-- magazine into a downed body; if the hits don't register after two bursts,
+	-- pause targeting that body for a bit.
+	local target = (aim and aim.visible == true) and aim.target or STATE.crosshairLastTarget
+	local knocked = target and target.player and target.char
+		and (target.knocked == true or isKnockedChar(target.char))
+		and isKnockedTarget(target.player, target.char)
+	if knocked then
+		local bursts = STATE.knockedBursts
+		if not bursts then bursts = {}; STATE.knockedBursts = bursts end
+		local uid = target.player.UserId
+		local st = bursts[uid]
+		local hp = (target.hum and target.hum.Health) or 1
+		if not st then
+			st = { shots = 0, last = 0, hp = hp, dryRounds = 0, blockUntil = 0 }
+			bursts[uid] = st
+		end
+		-- forget old burst states for targets we haven't seen in a while
+		if now - st.last > 5000 then
+			st.shots = 0; st.dryRounds = 0; st.blockUntil = 0; st.hp = hp
+		end
+		if now < st.blockUntil then return end
+		if hp ~= st.hp then
+			st.hp = hp
+			st.dryRounds = 0
+			st.shots = 0
+		end
+		if st.shots >= 2 then
+			if now - st.last < 320 then return end
+			if hp == st.hp then st.dryRounds = (st.dryRounds or 0) + 1 end
+			st.shots = 0
+			if (st.dryRounds or 0) >= 2 then
+				st.dryRounds = 0
+				st.blockUntil = now + 2500
+				return
+			end
+		end
+		if st.shots > 0 and now - st.last < 58 then return end
+		st.shots = st.shots + 1
+		st.last = now
+		lastTrigger = now
+		nativeFire()
+		return
+	end
 	local trigDelay = OPTS.triggerDelay or 45
 	if fire.semi then trigDelay = math.max(trigDelay, fire.interval * 1000 + 20) end
 	if FEATURES["Rapid Fire"] and FEATURES["Rapid Fire"].active then
