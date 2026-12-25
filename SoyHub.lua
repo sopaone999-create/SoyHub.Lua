@@ -4874,7 +4874,7 @@ function refreshFeatureDisplay(f)
 		if nameObj and nameObj:IsA("TextLabel") then
 			nameObj.TextColor3 = f.active and appearance.text or appearance.text:Lerp(appearance.accent, 0.32)
 			local startX = icon and 27 or 8
-			local reserve = badge and (83 + startX) or (38 + startX)
+			local reserve = badge and (SWITCH_BADGE_RESERVE + startX) or (SWITCH_LABEL_RESERVE + startX)
 			local rw = f.frame.AbsoluteSize.X
 			if rw < 80 then rw = 271 end
 			fitTextSize(nameObj, 13, 11, math.max(80, rw - reserve), 2)
@@ -5266,8 +5266,8 @@ function registerFeature(id, cfg)
 		local badge = Instance.new("TextButton")
 		badge.Name = "SoyHubBindBadge"
 		badge.AnchorPoint = Vector2.new(1, 0.5)
-		badge.Position = UDim2.new(1, -36, 0.5, 0)
-		badge.Size = UDim2.fromOffset(54, 18)
+		badge.Position = UDim2.new(1, SWITCH_BADGE_RIGHT, 0.5, 0)
+		badge.Size = UDim2.fromOffset(40, 18)
 		pcall(function() badge.BackgroundColor3 = appearance.input or Color3.fromRGB(16,30,22) end)
 		badge.BackgroundTransparency = 0
 		badge.BorderSizePixel = 0
@@ -11324,6 +11324,10 @@ if baseNow then
 				normalizeSpacing(obj)
 			elseif obj:IsA("GuiObject") and (obj.Name == "Section" or obj.Name == "Dropdown" or obj.Name == "Toggle") then
 				normalizeElementLayout(obj)
+			elseif obj:IsA("TextButton") and obj.Name == "Option" then
+				dressDropdownOption(obj)
+			elseif obj:IsA("TextLabel") and (obj.Name == "OptionName" or obj.Name == "Checkmark") and obj.Parent and obj.Parent.Name == "Option" then
+				dressDropdownOption(obj.Parent)
 			end
 			if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
 				guardFont(obj)
