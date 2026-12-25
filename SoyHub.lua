@@ -1800,7 +1800,7 @@ local function applyAppearance()
 		titleLbl.Text = "SOYHUB UNIVERSAL"
 		titleLbl.Position = UDim2.fromOffset(30, 4)
 		titleLbl.Size = UDim2.new(1, -34, 0, 20)
-		titleLbl.TextSize = 15
+		titleLbl.TextSize = 16
 		titleLbl.TextXAlignment = Enum.TextXAlignment.Left
 		titleLbl.TextYAlignment = Enum.TextYAlignment.Center
 		titleLbl.TextWrapped = false
@@ -1812,7 +1812,7 @@ local function applyAppearance()
 		subLbl.Text = string.lower(EXECUTOR_NAME or "executor") .. "  |  ready"
 		subLbl.Position = UDim2.fromOffset(30, 23)
 		subLbl.Size = UDim2.new(1, -34, 0, 14)
-		subLbl.TextSize = 10
+		subLbl.TextSize = 11
 		subLbl.TextXAlignment = Enum.TextXAlignment.Left
 		subLbl.TextYAlignment = Enum.TextYAlignment.Center
 		subLbl.TextWrapped = false
