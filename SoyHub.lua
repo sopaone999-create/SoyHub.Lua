@@ -82,8 +82,7 @@ local function cleanupOld()
 	STATE.tabConns = nil
 	STATE.dragConns = nil
 	STATE.switchConns = {}
-	STATE.prevActiveTabName = STATE.prevActiveTabName
-	STATE.activeTabName = nil
+	STATE.customControls = nil
 	for _, k in ipairs({ "styleEditor", "openEditor", "editor", "editorUndo", "editorRedo", "takeSnapshot", "modeGui" }) do
 		STATE[k] = nil
 	end
