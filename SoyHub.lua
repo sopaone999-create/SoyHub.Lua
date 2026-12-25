@@ -1712,8 +1712,8 @@ local function ensureSuperSLogo(sidebar)
 	local thick = math.max(6, math.floor(baseW * 0.075 * stillScale + 0.5))
 	local host = sg or sidebar
 	local style = appearance.logoStyle or "Ribbon S"
-	if not isKnownLogoStyle(style) then style = "Ribbon S" end
-	local key = style .. "|" .. logoAccentKey(appearance.accent)
+	if not STATE.isKnownLogoStyle(style) then style = "Ribbon S" end
+	local key = style .. "|" .. STATE.logoAccentKey(appearance.accent)
 	local logo = host:FindFirstChild("SoyHubBrandS")
 	if logo and logo:GetAttribute("Pattern") ~= key then pcall(function() logo:Destroy() end); logo = nil end
 	if not logo then
