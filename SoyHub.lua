@@ -10745,8 +10745,8 @@ buildAmbient()
 applyAppearance()
 -- MacLib:LoadAutoLoadConfig() intentionally not called: async UpdateState calls from
 -- saved Maclib configs can flip toggles on/off on load. SoyHub loads slots explicitly.
-appearance.width = math.clamp(tonumber(appearance.width) or 660, 600, 1200)
-appearance.height = math.clamp(tonumber(appearance.height) or 620, 500, 950)
+appearance.width = math.clamp(tonumber(appearance.width) or DEFAULT_W, 640, 1200)
+appearance.height = math.clamp(tonumber(appearance.height) or DEFAULT_H, 480, 950)
 appearance.scale = math.clamp(tonumber(appearance.scale) or 100, 85, 130)
 applyAppearance()
 buildBackground(appearance.background or "Grid")
