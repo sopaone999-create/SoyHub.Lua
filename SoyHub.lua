@@ -5495,7 +5495,8 @@ local function crosshairOnTarget(cam, mp)
 		for _, t in ipairs(getTargetChars(false, true)) do
 			for _, entry in ipairs(hbePartsFor(t)) do
 				local p = entry.part
-				local size = p.Size
+				local baseSize = (type(getHbeBaseSize) == "function" and getHbeBaseSize(p)) or p.Size
+				local size = baseSize + Vector3.new(studs, studs, studs)
 				local vp, ok = cam:WorldToViewportPoint(p.Position)
 				if ok and vp.Z > 0 then
 					local dist = math.max(1, (p.Position - cam.CFrame.Position).Magnitude)
@@ -5726,18 +5727,17 @@ registerFeature("Hitbox Expander (HBE)", {
 	apply = function(on)
 		if not on then restoreHbe() end
 	end,
+	-- HBE is VIRTUAL: never resize other players' real BaseParts on this client.
+	-- Resizing replicated character parts (the old p.Size = base + studs loop)
+	-- made Roblox stop applying CFrame/position replication to those characters:
+	-- everyone hunched up with giant/offset heads and froze in place on both the
+	-- world and ESP until panic restored the original sizes. Aim/FOV scoring,
+	-- crosshair hit-testing, Visualise Hitbox and Hitbox Chams all compute the
+	-- expanded size mathematically, and Silent Aim sends the server-valid surface
+	-- point on the original part, so no workspace mutation is needed.
 	tick = function(dt, f)
-		local studs = tonumber(OPTS.hitboxExpand) or 0
-		if studs <= 0 then restoreHbe() return end
-		local extra = Vector3.new(studs, studs, studs)
-		for _, t in ipairs(getTargetChars(false)) do
-			for _, entry in ipairs(hbePartsFor(t)) do
-				local p = entry.part
-				if hbeSaved[p] == nil then hbeSaved[p] = p.Size end
-				local want = hbeSaved[p] + extra
-				pcall(function() if p.Size ~= want then p.Size = want end end)
-			end
-		end
+		-- Safety: undo any sizes left behind by an older build.
+		if next(hbeSaved) ~= nil then restoreHbe() end
 	end,
 })
 
