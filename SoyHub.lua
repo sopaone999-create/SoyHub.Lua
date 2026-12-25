@@ -1331,33 +1331,99 @@ end
 -- Never write Position on TogglerHead here; use Maclib's ImageTransparency as the
 -- authoritative on/off signal so switch colors and head always agree.
 STATE.switchConns = STATE.switchConns or {}
+STATE.switchTweens = STATE.switchTweens or setmetatable({}, { __mode = "k" })
 local function paintSwitch(sw)
 	if not sw or not sw:IsA("ImageButton") then return end
 	local on = (tonumber(sw.ImageTransparency) or 0.5) < 0.25
-	setIfChanged(sw, "BackgroundColor3", on and appearance.accent:Lerp(appearance.input, 0.72) or appearance.input)
-	setIfChanged(sw, "BackgroundTransparency", 0)
-	local st = sw:FindFirstChildOfClass("UIStroke")
-	if not st then
-		st = Instance.new("UIStroke")
-		st.Name = "SoyHubSwitchStroke"
-		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		st.Thickness = 1
-		st.Parent = sw
+	local prevOn = sw:GetAttribute("SoyHubOn")
+	local hover = sw:GetAttribute("SoyHubHover") == true
+	local accent = appearance.accent or Color3.fromRGB(92, 255, 138)
+	local base = appearance.base or Color3.fromRGB(6, 10, 8)
+	local input = appearance.input or Color3.fromRGB(16, 30, 22)
+	local text = appearance.text or Color3.fromRGB(220, 255, 228)
+	local dim = appearance.dim or Color3.fromRGB(110, 160, 125)
+
+	sw:SetAttribute("SoyHubOn", on)
+	setIfChanged(sw, "AnchorPoint", Vector2.new(1, 0.5))
+	setIfChanged(sw, "Position", UDim2.new(1, SWITCH_RIGHT, 0.5, 0))
+	setIfChanged(sw, "Size", UDim2.fromOffset(SWITCH_W, SWITCH_H))
+	setIfChanged(sw, "Image", "")
+	setIfChanged(sw, "BackgroundTransparency", 1)
+	setIfChanged(sw, "AutoButtonColor", false)
+	setIfChanged(sw, "ZIndex", 1)
+
+	local st = ensureDecoStroke(sw, "SoyHubSwitchStroke", Enum.ApplyStrokeMode.Border)
+	if st then
+		local col, tr, th
+		if on then
+			col = accent:Lerp(WHITE, hover and 0.24 or 0.08)
+			tr = hover and 0.0 or 0.05
+			th = hover and 1.6 or 1.3
+		else
+			col = dim:Lerp(input, hover and 0.22 or 0.42)
+			tr = hover and 0.22 or 0.55
+			th = 1
+		end
+		setIfChanged(st, "Color", col)
+		setIfChanged(st, "Transparency", tr)
+		setIfChanged(st, "Thickness", th)
 	end
-	setIfChanged(st, "Color", on and appearance.accent or appearance.dim)
-	setIfChanged(st, "Transparency", on and 0.1 or 0.45)
+
+	local fill, bars, shine = ensureSwitchFill(sw)
+	if fill then
+		if on then
+			setIfChanged(fill, "BackgroundColor3", accent:Lerp(input, hover and 0.48 or 0.58))
+		else
+			setIfChanged(fill, "BackgroundColor3", input:Lerp(base, hover and 0.20 or 0.38))
+		end
+		setIfChanged(fill, "BackgroundTransparency", 0)
+	end
+	if shine then
+		setIfChanged(shine, "BackgroundColor3", on and accent:Lerp(WHITE, 0.58) or dim:Lerp(WHITE, 0.22))
+		setIfChanged(shine, "BackgroundTransparency", on and (hover and 0.52 or 0.66) or (hover and 0.78 or 0.88))
+	end
+	if bars then
+		local targetPos = on and UDim2.new(0, 6, 0.5, 0) or UDim2.new(0, 20, 0.5, 0)
+		if prevOn == nil then
+			bars.Position = targetPos
+		elseif prevOn ~= on then
+			local old = STATE.switchTweens[sw]
+			if old and old.Cancel then pcall(function() old:Cancel() end) end
+			local tw = TweenService:Create(bars, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = targetPos })
+			STATE.switchTweens[sw] = tw
+			tw:Play()
+		end
+		for i = 1, 3 do
+			local bar = bars:FindFirstChild("Bar" .. i)
+			if bar then
+				setIfChanged(bar, "BackgroundColor3", on and accent:Lerp(WHITE, i == 2 and 0.35 or 0.12) or dim)
+				setIfChanged(bar, "BackgroundTransparency", on and (0.12 + (i - 1) * 0.09) or (0.62 + (i - 1) * 0.07))
+			end
+		end
+	end
+
 	local head = sw:FindFirstChild("TogglerHead")
 	if head then
-		setIfChanged(head, "BackgroundColor3", on and appearance.accent or appearance.dim:Lerp(appearance.input, 0.35))
-		setIfChanged(head, "BackgroundTransparency", 0)
+		dressSwitchThumb(head, on, hover, accent, input, dim, text)
 	end
-	if not sw:GetAttribute("SoyHubSwitchWatcher") then
-		sw:SetAttribute("SoyHubSwitchWatcher", true)
-		local conn = sw:GetPropertyChangedSignal("ImageTransparency"):Connect(function()
+
+	if not sw:GetAttribute("SoyHubSwitchHooked") then
+		sw:SetAttribute("SoyHubSwitchHooked", true)
+		local c1 = sw:GetPropertyChangedSignal("ImageTransparency"):Connect(function()
 			if STATE.styleBusy then return end
 			paintSwitch(sw)
 		end)
-		table.insert(STATE.switchConns, conn)
+		local c2 = sw.MouseEnter:Connect(function()
+			sw:SetAttribute("SoyHubHover", true)
+			paintSwitch(sw)
+		end)
+		local c3 = sw.MouseLeave:Connect(function()
+			sw:SetAttribute("SoyHubHover", false)
+			paintSwitch(sw)
+		end)
+		table.insert(STATE.switchConns, c1)
+		table.insert(STATE.switchConns, c2)
+		table.insert(STATE.switchConns, c3)
 	end
 end
 
