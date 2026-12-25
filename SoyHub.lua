@@ -5901,6 +5901,41 @@ local function triggerbotTick(dt, f)
 	-- crosshair. Hidden/behind-wall targets no longer drain the magazine.
 	local hittable = (aim and aim.visible == true) or crosshairOnTarget(c, mp)
 	if not hittable then return end
+	-- Mid-reload assist (only when a visible target is in the FOV circle /
+	-- under the crosshair):
+	--   * rounds left in the magazine -> cancel the reload cleanly, wait for
+	--     the server ReloadCancel ack (no silent shots), then fire.
+	--   * empty magazine -> pull out the best loaded backup gun immediately
+	--     and keep beaming with it (the game's own SelectSlot/Equip path).
+	local ctrlNow = getReloadController()
+	if ctrlNow and ctrlNow.store and type(ctrlNow.store.Get) == "function" then
+		local mag, rslot = STATE.equippedMagInfo()
+		if mag then
+			local reloadActive = STATE.isReloadingActive(ctrlNow) or STATE.reloadCancelPendingAt ~= nil
+			if reloadActive and mag > 0 then
+				if not STATE.cancelReloadForFire(ctrlNow) then return end
+			elseif mag <= 0 then
+				local backup = STATE.findBackupWeaponSlot(ctrlNow, rslot)
+				if backup then
+					local tnow = os.clock()
+					if not (STATE.midReloadSwitchSlot == tostring(backup) and tnow - (STATE.midReloadSwitchAt or 0) < 0.18) then
+						STATE.midReloadSwitchAt = tnow
+						STATE.midReloadSwitchSlot = tostring(backup)
+						pcall(function()
+							if ctrlNow.wc and type(ctrlNow.wc.SelectSlot) == "function" then
+								ctrlNow.wc:SelectSlot(tonumber(backup))
+							end
+						end)
+					end
+				elseif not reloadActive then
+					pcall(function()
+						if ctrlNow.wc and type(ctrlNow.wc.Reload) == "function" then ctrlNow.wc:Reload() end
+					end)
+				end
+				return
+			end
+		end
+	end
 	local now = os.clock() * 1000
 	-- Knocked / downed target: finish with a short 2-bullet burst (health is 1,
 	-- so the first hit normally kills). Never hold the trigger and dump a whole
