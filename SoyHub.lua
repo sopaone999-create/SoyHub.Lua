@@ -4922,6 +4922,34 @@ GAME_HOOKS.clientStore = okStore and clientStore or nil
 GAME_HOOKS.movementController = LocalPlayer.PlayerScripts:FindFirstChild("Client")
 	and LocalPlayer.PlayerScripts.Client.Controllers:FindFirstChild("MovementController")
 
+-- Server push listeners used by the damage defense system and reload helpers.
+-- The game sends Push("Damaged", {From = Vector3}) whenever the local player
+-- takes damage (the HUD uses the same event for its damage direction arcs).
+STATE.lastDamagedAt = STATE.lastDamagedAt or 0
+STATE.lastDamageFrom = STATE.lastDamageFrom or nil
+STATE.defenseHitId = STATE.defenseHitId or 0
+STATE.lastEquippedSlot = STATE.lastEquippedSlot
+STATE.lastEquippedAt = STATE.lastEquippedAt or 0
+if GAME_HOOKS.pushRemote then
+	registerCleanup(GAME_HOOKS.pushRemote.OnClientEvent:Connect(function(name, ...)
+		if name == "Damaged" then
+			local payload = ...
+			local from = payload
+			if type(payload) == "table" then from = payload.From end
+			STATE.lastDamagedAt = os.clock()
+			STATE.lastDamagedPayload = type(payload) == "table" and payload or nil
+			STATE.lastDamageFrom = typeof(from) == "Vector3" and from or nil
+			STATE.defenseHitId = (STATE.defenseHitId or 0) + 1
+		elseif name == "Equipped" then
+			STATE.lastEquippedSlot = tostring((...))
+			STATE.lastEquippedAt = os.clock()
+		elseif name == "ReloadStart" then
+			STATE.lastReloadStartAt = os.clock()
+			STATE.lastReloadStartSlot = tostring((...))
+		end
+	end))
+end
+
 function getMovementApi()
 	if not GAME_HOOKS.movementController then return nil end
 	local ok, api = pcall(function() return require(GAME_HOOKS.movementController) end)
