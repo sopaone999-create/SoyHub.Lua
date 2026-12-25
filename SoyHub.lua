@@ -2867,7 +2867,7 @@ menuRight:Dropdown({
 	Search = false,
 	Multi = false,
 	Required = true,
-	Options = S_LOGO_STYLES,
+	Options = STATE.sLogoStyles,
 	Default = logoDefaultIndex,
 	Callback = function(value)
 		pushUndo("logo style: " .. tostring(value))
