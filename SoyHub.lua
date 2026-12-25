@@ -5723,11 +5723,35 @@ local function triggerbotTick(dt, f)
 		lastTrigger = now
 		nativeFire()
 		STATE.knockedShots = STATE.knockedShots or {}
-		table.insert(STATE.knockedShots, {
+		local rec = {
 			t = os.clock(), uid = uid, name = target.player.Name,
 			hp = hp, shot = st.shots, phase = st.dryRounds or 0,
-		})
+		}
+		table.insert(STATE.knockedShots, rec)
 		if #STATE.knockedShots > 30 then table.remove(STATE.knockedShots, 1) end
+		local humRef, charRef, plrRef = target.hum, target.char, target.player
+		task.delay(0.3, function()
+			local ok, res = pcall(function()
+				local curPl = Players:GetPlayerByUserId(uid)
+				local curChar = curPl and curPl.Character
+				return {
+					hpAfter = humRef and humRef.Parent and humRef.Health or nil,
+					downed = curChar and curChar:GetAttribute("Downed") or nil,
+					dead = curChar and curChar:GetAttribute("Dead") or nil,
+					corpsed = curChar and curChar:GetAttribute("Corpsed") or nil,
+					respawned = curChar ~= charRef,
+					alive = curChar ~= nil,
+				}
+			end)
+			if ok and type(res) == "table" then
+				rec.hpAfter = res.hpAfter
+				rec.downed = res.downed
+				rec.dead = res.dead
+				rec.corpsed = res.corpsed
+				rec.respawned = res.respawned
+				rec.alive = res.alive
+			end
+		end)
 		return
 	end
 	local trigDelay = OPTS.triggerDelay or 45
