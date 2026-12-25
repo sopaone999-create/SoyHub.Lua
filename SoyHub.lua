@@ -5172,7 +5172,15 @@ STATE.equippedIsFullAuto = equippedIsFullAuto
 -- Reach the game's own WeaponController fire closure (real LocalShot/sound/ammo/server
 -- path) plus its Store/Audio handles. No global reload lock or ReloadTime patching.
 local function getReloadController()
-	if STATE.reloadController and STATE.reloadController.fireFn then return STATE.reloadController end
+	-- Validate the cached controller: STATE survives script re-execution, so an
+	-- older build's entry may be missing the new AudioController / stamp fields.
+	local cached = STATE.reloadController
+	if cached and type(cached.fireFn) == "function" and cached.cancelStampIdx == 13
+		and type(cached.audio) == "table"
+		and cached.store and type(cached.store.Get) == "function"
+		and cached.wc and type(cached.wc.Reload) == "function" then
+		return cached
+	end
 	local ok, ctrl = pcall(function()
 		local wcScript = LocalPlayer.PlayerScripts.Client.Controllers:FindFirstChild("WeaponController")
 		local wc = require(wcScript)
