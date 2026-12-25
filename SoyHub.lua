@@ -5707,7 +5707,9 @@ local function triggerbotTick(dt, f)
 			st.shots = 0
 			if (st.dryRounds or 0) >= 2 then
 				st.dryRounds = 0
-				st.blockUntil = now + 2500
+				-- 4 bullets did not finish this downed body: leave it alone for a
+				-- few seconds instead of ever draining a magazine into it.
+				st.blockUntil = now + 5000
 				return
 			end
 		end
