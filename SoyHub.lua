@@ -5577,7 +5577,11 @@ local function crosshairOnTarget(cam, mp)
 			includeOwner[entry.part] = t
 		end
 	end
-	if #include == 0 then return false end
+	if #include == 0 then
+		STATE.crosshairLastKnocked = false
+		STATE.crosshairLastTarget = nil
+		return false
+	end
 	local boxParams = RaycastParams.new()
 	boxParams.FilterType = Enum.RaycastFilterType.Include
 	boxParams.FilterDescendantsInstances = include
