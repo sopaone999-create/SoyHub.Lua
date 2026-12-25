@@ -5186,8 +5186,14 @@ local function getReloadController()
 		if not lockIdx then return nil end
 		return {
 			step = step, lockIdx = lockIdx,
+			-- step upvalue layout (WeaponController, current game build):
+			-- 4 Store, 7 InputController, 9 MovementController, 11 reload lock,
+			-- 12 AudioController, 13 ReloadCancel timestamp (ignores stale ReloadStart).
 			store = debug.getupvalue(step, 4),
-			audio = debug.getupvalue(step, 11),
+			input = debug.getupvalue(step, 7),
+			movement = debug.getupvalue(step, 9),
+			audio = debug.getupvalue(step, 12),
+			cancelStampIdx = 13,
 			reloadCancel = GAME_HOOKS.reloadCancelRemote,
 			wc = wc,
 			reloadApi = reloadApi,
