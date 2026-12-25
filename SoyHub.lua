@@ -1605,6 +1605,97 @@ local function layoutSuperS(host, w, h, thick, strokeName)
 		superSCorner(hi, t * 0.12)
 	end
 end
+-- Preset "S" emblems. The classic ribbon stays default; other presets are
+-- drawn as crisp glyph logos with outlines / gradients / layered depth.
+local S_LOGO_STYLES = { "Ribbon S", "Neon Bold", "Hollow Neon", "Gradient S", "Glitch S" }
+local function isKnownLogoStyle(style)
+	for _, s in ipairs(S_LOGO_STYLES) do
+		if s == style then return true end
+	end
+	return false
+end
+local function getLogoFont()
+	local ok, f = pcall(function() return Enum.Font.GothamBlack end)
+	if ok and f then return f end
+	ok, f = pcall(function() return Enum.Font.GothamBold end)
+	return (ok and f) or Enum.Font.Code
+end
+local function logoAccentKey(accent)
+	accent = accent or Color3.fromRGB(92, 255, 138)
+	return string.format("%.3f_%.3f_%.3f", accent.R, accent.G, accent.B)
+end
+local function addLogoText(host, name, color, strokeCol, strokeThick, ox, oy, z, gradient)
+	local lbl = Instance.new("TextLabel")
+	lbl.Name = name
+	lbl.AnchorPoint = Vector2.new(0.5, 0.5)
+	lbl.Position = UDim2.new(0.5, ox, 0.5, oy)
+	lbl.Size = UDim2.new(1, 0, 1, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.BorderSizePixel = 0
+	lbl.Text = "S"
+	lbl.Font = getLogoFont()
+	lbl.TextColor3 = color
+	lbl.TextScaled = true
+	lbl.TextWrapped = false
+	lbl.TextXAlignment = Enum.TextXAlignment.Center
+	lbl.TextYAlignment = Enum.TextYAlignment.Center
+	lbl.RichText = false
+	lbl.ZIndex = host.ZIndex + z
+	lbl.Parent = host
+	if strokeThick and strokeThick > 0 then
+		local st = Instance.new("UIStroke")
+		st.Color = strokeCol or Color3.new(0, 0, 0)
+		st.Thickness = strokeThick
+		st.Transparency = 0
+		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+		st.Parent = lbl
+	end
+	if gradient then
+		local g = Instance.new("UIGradient")
+		g.Color = gradient
+		g.Rotation = 35
+		g.Parent = lbl
+	end
+	return lbl
+end
+local function layoutLogoStyle(host, w, h, thick, style, strokeName, isMini)
+	if not style or style == "Ribbon S" or not isKnownLogoStyle(style) then
+		layoutSuperS(host, w, h, thick, strokeName)
+		return
+	end
+	-- host is recreated whenever style or accent changes, so children are clean
+	for _, c in ipairs(host:GetChildren()) do pcall(function() c:Destroy() end) end
+	local accent = appearance.accent or Color3.fromRGB(92, 255, 138)
+	local dark = appearance.base or Color3.fromRGB(6, 10, 8)
+	local white = Color3.new(1, 1, 1)
+	local ink = accent:Lerp(dark, 0.82)
+	local bright = accent:Lerp(white, 0.55)
+	local s = isMini and 0.34 or 1
+	local stroke = isMini and 1.6 or math.max(3, h * 0.04)
+	if style == "Neon Bold" then
+		addLogoText(host, strokeName .. "Shadow", ink, nil, 0, 3 * s, 4 * s, 0)
+		addLogoText(host, strokeName .. "Glow", accent:Lerp(dark, 0.45), nil, 0, 0, 0, 1)
+		addLogoText(host, strokeName .. "Main", accent, ink, stroke, 0, 0, 2,
+			ColorSequence.new({ ColorSequenceKeypoint.new(0, bright), ColorSequenceKeypoint.new(1, accent) }))
+	elseif style == "Hollow Neon" then
+		addLogoText(host, strokeName .. "Shadow", accent:Lerp(dark, 0.74), nil, 0, 2 * s, 3 * s, 0)
+		addLogoText(host, strokeName .. "Main", accent:Lerp(dark, 0.90), accent, stroke * 1.15, 0, 0, 2)
+	elseif style == "Gradient S" then
+		addLogoText(host, strokeName .. "Shadow", ink, nil, 0, 3 * s, 4 * s, 0)
+		addLogoText(host, strokeName .. "Main", accent, ink, stroke, 0, 0, 2,
+			ColorSequence.new({
+				ColorSequenceKeypoint.new(0, bright),
+				ColorSequenceKeypoint.new(0.5, accent:Lerp(white, 0.25)),
+				ColorSequenceKeypoint.new(1, accent),
+			}))
+	else -- Glitch S
+		addLogoText(host, strokeName .. "BackA", accent:Lerp(dark, 0.42), nil, 0, -4 * s, -2 * s, 0)
+		addLogoText(host, strokeName .. "BackB", accent:Lerp(white, 0.42), nil, 0, 4 * s, 2 * s, 1)
+		addLogoText(host, strokeName .. "Main", accent, ink, stroke * 0.85, 0, 0, 2,
+			ColorSequence.new({ ColorSequenceKeypoint.new(0, bright), ColorSequenceKeypoint.new(1, accent) }))
+	end
+end
+
 local function ensureSuperSLogo(sidebar)
 	if not sidebar then return end
 	local sg = sidebar:FindFirstChild("SidebarGroup")
@@ -1619,20 +1710,23 @@ local function ensureSuperSLogo(sidebar)
 	local logoH = math.floor(baseW * 0.78 * stillScale + 0.5)
 	local thick = math.max(6, math.floor(baseW * 0.075 * stillScale + 0.5))
 	local host = sg or sidebar
+	local style = appearance.logoStyle or "Ribbon S"
+	if not isKnownLogoStyle(style) then style = "Ribbon S" end
+	local key = style .. "|" .. logoAccentKey(appearance.accent)
 	local logo = host:FindFirstChild("SoyHubBrandS")
-	if logo and logo:GetAttribute("Pattern") ~= "ribbon14" then pcall(function() logo:Destroy() end); logo = nil end
+	if logo and logo:GetAttribute("Pattern") ~= key then pcall(function() logo:Destroy() end); logo = nil end
 	if not logo then
 		logo = Instance.new("Frame")
 		logo.Name = "SoyHubBrandS"
-		logo:SetAttribute("Pattern", "ribbon14")
+		logo:SetAttribute("Pattern", key)
 		logo.BackgroundTransparency = 1
 		logo.BorderSizePixel = 0
 		logo.AnchorPoint = Vector2.new(0.5, 0.5)
 		logo.ZIndex = 3
 		logo.Parent = host
+		layoutLogoStyle(logo, logoW, logoH, thick, style, "SoyHubBrandSStroke", false)
 	end
-	STATE.superSLogoInfo = { w = logoW, h = logoH, thick = thick }
-	layoutSuperS(logo, logoW, logoH, thick, "SoyHubBrandSStroke")
+	STATE.superSLogoInfo = { w = logoW, h = logoH, thick = thick, style = style }
 	-- static crooked tilt, no animation loop
 	setIfChanged(logo, "Rotation", -9)
 	setIfChanged(logo, "Size", UDim2.fromOffset(logoW, logoH))
