@@ -6032,6 +6032,273 @@ registerFeature("Auto Reload", {
 	end,
 })
 
+-- =========================
+-- DAMAGE DEFENSE: reacts the moment the game reports damage to the local
+-- player (Push "Damaged" plus a Humanoid health-drop fallback).
+--   * reloading with rounds left -> cancel the reload cleanly on both sides
+--     (ReloadCancel remote + lock/Store clear) and return fire immediately.
+--   * reloading with an empty magazine -> swap to the best loaded backup gun
+--     through the game's own SelectSlot/Equip path (which cancels the reload).
+--   * empty and not reloading -> start the normal server-authoritative reload.
+-- Shots go through WeaponController's real fire closure (nativeFire) and the
+-- same Silent Aim hitsArray rewrite as Triggerbot / Auto Fire, aimed at the
+-- attacker when they are actually visible from the real bullet origin.
+-- =========================
+STATE.defenseStats = STATE.defenseStats or { triggers = 0, cancels = 0, switches = 0, reloads = 0, shots = 0 }
+STATE.defenseUntil = STATE.defenseUntil or 0
+STATE.defenseTarget = STATE.defenseTarget or nil
+
+local defenseSeenHitId = 0
+local defenseLastHealth = nil
+local defenseLastChar = nil
+local defenseReloadTryAt = 0
+local defenseSwitchAt = 0
+local defenseSwitchSlot = nil
+
+local function defenseNote(action, detail)
+	STATE.defenseLastAction = { action = action, detail = detail, t = os.clock() }
+end
+
+function STATE.triggerDamageDefense(fromPos, source)
+	local now = os.clock()
+	STATE.defenseUntil = now + 1.8
+	STATE.defenseFrom = typeof(fromPos) == "Vector3" and fromPos or nil
+	STATE.defenseSource = source or "damage"
+	STATE.defenseTargetCacheUntil = 0
+	STATE.defenseTarget = nil
+	STATE.defenseStats.triggers = STATE.defenseStats.triggers + 1
+	defenseNote("trigger", source or "damage")
+end
+
+local function defensePartVisible(origin, part, t, effStuds)
+	if not origin then return false end
+	local vis = raycastVisible(origin, part.Position, t.char)
+	if not vis and effStuds > 0 then
+		local nearPos = part.Position + (origin - part.Position).Unit * (effStuds * 0.5)
+		vis = raycastVisible(origin, nearPos, t.char)
+	end
+	return vis
+end
+
+function STATE.findDefenseTarget(fromPos)
+	local now = os.clock()
+	if STATE.defenseTargetCacheUntil and now < STATE.defenseTargetCacheUntil
+		and STATE.defenseTargetCacheFrom == fromPos
+		and STATE.defenseTargetCacheHit == STATE.defenseHitId then
+		return STATE.defenseTarget
+	end
+	local cam = getCamera()
+	if not cam then return nil end
+	local camPos = cam.CFrame.Position
+	local shotOrigin = getShotOrigin()
+	local effStuds = 0
+	local hbeFeat = STATE.features and STATE.features["Hitbox Expander (HBE)"]
+	if hbeFeat and hbeFeat.active then effStuds = tonumber(OPTS.hitboxExpand) or 0 end
+	local maxDist = math.min(tonumber(OPTS.aimMaxDist) or 20000, (equippedWeaponRange() or 700) + 25)
+	local mp = UserInputService:GetMouseLocation()
+	local best, bestScore = nil, math.huge
+	for _, t in ipairs(getTargetChars(false, true)) do
+		local seen, candidates = {}, {}
+		local aimPart = getAimPart(t, OPTS.aimBone)
+		if aimPart then candidates[1] = aimPart; seen[aimPart] = true end
+		if effStuds > 0 then
+			for _, entry in ipairs(hbePartsFor(t)) do
+				local p = entry.part
+				if p and not seen[p] then seen[p] = true; candidates[#candidates + 1] = p end
+			end
+		end
+		local chosen
+		for _, part in ipairs(candidates) do
+			if part and part.Parent then
+				local dist = (part.Position - camPos).Magnitude
+				if dist > 0.01 and dist <= maxDist then
+					local vis = defensePartVisible(camPos, part, t, effStuds)
+					if vis and shotOrigin and (shotOrigin - camPos).Magnitude > 1.5 then
+						vis = defensePartVisible(shotOrigin, part, t, effStuds)
+					end
+					if vis then chosen = part; break end
+				end
+			end
+		end
+		if chosen then
+			local rootPos = (t.root and t.root.Position) or chosen.Position
+			local dist = (chosen.Position - camPos).Magnitude
+			local vp = cam:WorldToViewportPoint(chosen.Position)
+			local screenDist = vp and math.sqrt((vp.X - mp.X) ^ 2 + (vp.Y - mp.Y) ^ 2) or 400
+			local score
+			if typeof(fromPos) == "Vector3" then
+				-- The game reports the attacker's world position in Damaged.From:
+				-- the visible enemy standing closest to it wins.
+				local attackerDist = (rootPos - fromPos).Magnitude
+				score = attackerDist * 20 + screenDist * 0.005 + dist * 0.001 + (t.knocked and 30 or 0)
+			else
+				score = dist * 0.1 + screenDist * 0.02 + (t.knocked and 30 or 0)
+			end
+			if score < bestScore then
+				bestScore = score
+				best = { target = t, part = chosen, visible = true, worldPos = chosen.Position, screenDist = screenDist }
+			end
+		end
+	end
+	STATE.defenseTarget = best
+	STATE.defenseTargetCacheUntil = now + 0.04
+	STATE.defenseTargetCacheFrom = fromPos
+	STATE.defenseTargetCacheHit = STATE.defenseHitId
+	return best
+end
+
+function STATE.getDefenseActiveTarget()
+	if os.clock() >= (STATE.defenseUntil or 0) then return nil end
+	local f = STATE.features and STATE.features["Damage Defense"]
+	if not (f and f.active) then return nil end
+	local t = STATE.defenseTarget
+	if t and t.visible == true and t.part and t.part.Parent
+		and t.target and t.target.char and t.target.char.Parent then
+		return t
+	end
+	return nil
+end
+
+local function defenseTrySwitch(ctrl, slot, now)
+	if not slot then return false end
+	if defenseSwitchAt > 0 and now - defenseSwitchAt < 0.18 and defenseSwitchSlot == slot then return false end
+	defenseSwitchAt = now
+	defenseSwitchSlot = slot
+	local ok = pcall(function()
+		if ctrl.wc and type(ctrl.wc.SelectSlot) == "function" then
+			ctrl.wc:SelectSlot(tonumber(slot))
+		end
+	end)
+	if ok then
+		STATE.defenseStats.switches = STATE.defenseStats.switches + 1
+		defenseNote("switch", tostring(slot))
+		return true
+	end
+	return false
+end
+
+local function defenseTryReload(ctrl, now)
+	if now - defenseReloadTryAt < 0.35 then return false end
+	defenseReloadTryAt = now
+	local ok = pcall(function()
+		if ctrl.wc and type(ctrl.wc.Reload) == "function" then
+			ctrl.wc:Reload()
+		elseif ctrl.reloadApi and type(ctrl.reloadApi.Reload) == "function" then
+			ctrl.reloadApi:Reload()
+		end
+	end)
+	if ok then
+		STATE.defenseStats.reloads = STATE.defenseStats.reloads + 1
+		defenseNote("reload", tostring(ctrl.store.Get("EquippedSlot")))
+	end
+	return ok
+end
+
+local function defenseTick(dt, f)
+	local now = os.clock()
+	local char = getChar()
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if char ~= defenseLastChar then
+		defenseLastChar = char
+		defenseLastHealth = hum and hum.Health or nil
+	end
+	-- The game's own hit notification (the HUD uses the same event).
+	local hitId = STATE.defenseHitId or 0
+	if hitId ~= defenseSeenHitId then
+		defenseSeenHitId = hitId
+		STATE.triggerDamageDefense(STATE.lastDamageFrom, "push")
+	end
+	-- Fallback for damage that arrives without a Damaged.From payload.
+	local hp = hum and hum.Health or nil
+	if hp and defenseLastHealth and hp < defenseLastHealth - 0.05 and now - (STATE.lastDamagedAt or 0) > 0.12 then
+		STATE.triggerDamageDefense(nil, "health")
+	end
+	defenseLastHealth = hp
+	if now >= (STATE.defenseUntil or 0) then
+		STATE.defenseTarget = nil
+		return
+	end
+	if not char or not hum or hum.Health <= 0 then STATE.defenseTarget = nil return end
+	if char:GetAttribute("Downed") == true then STATE.defenseTarget = nil return end
+	local ctrl = getReloadController()
+	if not ctrl or not ctrl.store or type(ctrl.store.Get) ~= "function" then return end
+	local store = ctrl.store
+	local slot = store.Get("EquippedSlot")
+	local inv = store.Get("Inventory")
+	local pocket = type(inv) == "table" and type(inv.Pockets) == "table" and slot and inv.Pockets[slot] or nil
+	local isWeapon = type(pocket) == "table" and pocket.Kind == "Weapon"
+	local fire = GAME_HOOKS.getWeaponFireInfo()
+	-- Holding a melee / usable / empty slot: pull out a loaded gun first.
+	if not isWeapon or not fire or fire.melee then
+		local backup = STATE.findBackupWeaponSlot(ctrl, slot)
+		if backup then defenseTrySwitch(ctrl, backup, now) end
+		STATE.defenseTarget = nil
+		return
+	end
+	local mag = tonumber(pocket.Mag) or 0
+	local reloading = STATE.isReloadingActive(ctrl)
+	if mag <= 0 then
+		local backup = STATE.findBackupWeaponSlot(ctrl, slot)
+		if backup then
+			-- Empty while reloading (or dry): swap to the loaded backup. SelectSlot
+			-- clears the local reload lock and the server cancels the reload.
+			defenseTrySwitch(ctrl, backup, now)
+		elseif not reloading then
+			defenseTryReload(ctrl, now)
+		end
+		STATE.defenseTarget = nil
+		return
+	end
+	local fromPos = typeof(STATE.defenseFrom) == "Vector3" and STATE.defenseFrom or nil
+	local target = STATE.findDefenseTarget(fromPos)
+	if not target then
+		-- No visible threat: let an in-progress reload finish instead of wasting it.
+		if not reloading then STATE.defenseTarget = nil end
+		return
+	end
+	if reloading then
+		local cancelled = STATE.cancelReloadForFire(ctrl)
+		STATE.defenseCancelAt = now
+		STATE.defenseCancelSlot = tostring(slot)
+		if cancelled then
+			STATE.defenseStats.cancels = STATE.defenseStats.cancels + 1
+			defenseNote("cancel", tostring(slot))
+		end
+		-- Wait one short beat for the server to process ReloadCancel / Ack.
+		return
+	end
+	if STATE.defenseCancelSlot == tostring(slot) and STATE.defenseCancelAt then
+		local sinceCancel = now - STATE.defenseCancelAt
+		local ack = (STATE.lastAmmoPushAt or 0) > STATE.defenseCancelAt - 0.001
+		if not ack and sinceCancel < 0.045 then return end
+	end
+	if not target.part.Parent or not target.target.hum or target.target.hum.Health <= 0 then
+		STATE.defenseTargetCacheUntil = 0
+		return
+	end
+	STATE.defenseTarget = target
+	local ms = now * 1000
+	local delay = 0
+	if fire.semi then delay = fire.interval * 1000 + 20 end
+	if FEATURES["Rapid Fire"] and FEATURES["Rapid Fire"].active then
+		delay = math.min(delay, math.max(20, fire.interval * 1000))
+	end
+	if ms - (lastTrigger or 0) < delay then return end
+	lastTrigger = ms
+	currentAim = target
+	STATE.defenseStats.shots = STATE.defenseStats.shots + 1
+	STATE.defenseLastShot = {
+		t = now, target = target.target.player and target.target.player.Name,
+		part = target.part.Name, slot = tostring(slot),
+	}
+	nativeFire()
+end
+
+registerFeature("Damage Defense", {
+	name = "Damage Defense", section = combatLeft, icon = ICON.norecoil,
+	mode = "Toggle", tick = defenseTick,
+})
+
 registerFeature("Auto Kill", {
 	name = "Auto Kill", section = combatLeft, icon = ICON.kill,
 	mode = "Toggle",
