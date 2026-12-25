@@ -1447,7 +1447,7 @@ local function normalizeElementLayout(base)
 				hdiv.ZIndex = 2
 				hdiv.Parent = d
 			end
-			setIfChanged(hdiv, "Position", UDim2.new(0, 8, 1, 0))
+			setIfChanged(hdiv, "Position", UDim2.new(0, 8, 1, 5))
 			setIfChanged(hdiv, "Size", UDim2.new(1, -16, 0, 1))
 			setIfChanged(hdiv, "BackgroundColor3", lightGreen())
 			setIfChanged(hdiv, "BackgroundTransparency", 0.42)
@@ -1458,28 +1458,31 @@ local function normalizeElementLayout(base)
 			local sw = d:FindFirstChild("Toggle")
 			if icon then
 				setIfChanged(icon, "AnchorPoint", Vector2.new(0, 0.5))
-				setIfChanged(icon, "Position", UDim2.new(0, 7, 0.5, 0))
+				setIfChanged(icon, "Position", UDim2.new(0, 8, 0.5, 0))
 				setIfChanged(icon, "Size", UDim2.fromOffset(15, 15))
 			end
 			if badge then
 				setIfChanged(badge, "AnchorPoint", Vector2.new(1, 0.5))
-				setIfChanged(badge, "Position", UDim2.new(1, -36, 0.5, 0))
-				setIfChanged(badge, "Size", UDim2.fromOffset(44, 18))
-				setIfChanged(badge, "TextSize", 9)
+				setIfChanged(badge, "Position", UDim2.new(1, -40, 0.5, 0))
+				setIfChanged(badge, "Size", UDim2.fromOffset(40, 18))
+				setIfChanged(badge, "TextSize", 9.5)
 			end
 			if sw and sw:IsA("GuiObject") then
 				setIfChanged(sw, "AnchorPoint", Vector2.new(1, 0.5))
-				setIfChanged(sw, "Size", UDim2.fromOffset(28, 18))
+				setIfChanged(sw, "Position", UDim2.new(1, -8, 0.5, 0))
+				setIfChanged(sw, "Size", UDim2.fromOffset(26, 16))
 			end
 			if nameObj then
 				setIfChanged(nameObj, "AnchorPoint", Vector2.new(0, 0.5))
-				setIfChanged(nameObj, "Position", UDim2.new(0, 27, 0.5, 0))
+				setIfChanged(nameObj, "Position", UDim2.new(0, icon and 27 or 8, 0.5, 0))
 				setIfChanged(nameObj, "Size", UDim2.new(1, -110, 1, 0))
 				setIfChanged(nameObj, "TextWrapped", false)
 				setIfChanged(nameObj, "TextXAlignment", Enum.TextXAlignment.Left)
 				setIfChanged(nameObj, "TextYAlignment", Enum.TextYAlignment.Center)
 				pcall(function() setIfChanged(nameObj, "TextTruncate", Enum.TextTruncate.None) end)
-				fitTextSize(nameObj, 13, 10)
+				local rowW = d.AbsoluteSize.X
+				if rowW < 80 then rowW = 271 end
+				fitTextSize(nameObj, 13, 11, math.max(80, rowW - 110), 2)
 			end
 		elseif d:IsA("ImageLabel") and d.Name == "DropdownImage" then
 			setIfChanged(d, "AnchorPoint", Vector2.new(1, 0))
@@ -1498,32 +1501,55 @@ local function normalizeElementLayout(base)
 				setIfChanged(d, "Size", UDim2.new(1, -46, 0, 38))
 				setIfChanged(d, "TextWrapped", false)
 				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
-				fitTextSize(d, 12, 10, nil, 10)
+				fitTextSize(d, 13, 11, nil, 10)
 			elseif d.Name == "SliderName" then
+				setIfChanged(d, "AnchorPoint", Vector2.new(0, 0.5))
+				setIfChanged(d, "Position", UDim2.new(0, 8, 0.5, 0))
 				setIfChanged(d, "TextWrapped", false)
 				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
 				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
-				fitTextSize(d, 12, 10)
-			elseif d.Name == "OptionName" or d.Name == "KeybindName"
-				or d.Name == "ButtonInteract" or d.Name == "InputField" or d.Name == "SliderValue"
-				or d.Name == "SearchBox" then
+				fitTextSize(d, 13, 11, 140, 0)
+			elseif d.Name == "KeybindName" then
+				setIfChanged(d, "AnchorPoint", Vector2.new(0, 0.5))
+				setIfChanged(d, "Position", UDim2.new(0, 8, 0.5, 0))
+				setIfChanged(d, "TextWrapped", false)
+				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
+				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
+				fitTextSize(d, 13, 11, 145, 0)
+			elseif d.Name == "ButtonInteract" then
+				setIfChanged(d, "AnchorPoint", Vector2.new(0, 0))
+				setIfChanged(d, "Position", UDim2.new(0, 8, 0, 0))
+				setIfChanged(d, "Size", UDim2.new(1, -8, 1, 0))
+				setIfChanged(d, "TextWrapped", false)
+				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
+				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
+				local rw = d.Parent and d.Parent.AbsoluteSize.X or 0
+				if rw < 80 then rw = 271 end
+				fitTextSize(d, 13, 11, math.max(80, rw - 36), 0)
+			elseif d.Name == "OptionName" then
 				setIfChanged(d, "TextWrapped", false)
 				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
-				local isSmall = (d.Name == "KeybindName" or d.Name == "SliderValue")
-				local isButton = (d.Name == "ButtonInteract")
-				fitTextSize(d, isButton and 13 or (isSmall and 11 or 12), 10, nil, isButton and 12 or 6)
+				fitTextSize(d, 13, 11, nil, 6)
+			elseif d.Name == "InputField" or d.Name == "SearchBox" then
+				setIfChanged(d, "TextWrapped", false)
+				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
+				fitTextSize(d, 12, 10, nil, 6)
+			elseif d.Name == "SliderValue" then
+				setIfChanged(d, "TextWrapped", false)
+				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
+				fitTextSize(d, 11, 10, nil, 4)
 			elseif d.Name == "Checkmark" then
 				setIfChanged(d, "TextSize", 13)
 				setIfChanged(d, "TextColor3", lightGreen())
 			elseif d.Name == "ParagraphBody" or d.Name == "SubLabel" or d.Name == "LabelText" then
-				setIfChanged(d, "TextSize", 11.5)
+				setIfChanged(d, "TextSize", 12)
 				setIfChanged(d, "TextWrapped", true)
 			elseif d.Name == "HeaderText" then
-				fitTextSize(d, 13, 11)
+				fitTextSize(d, 13, 11, 260, 0)
 			end
 			if d.Name ~= "Title" then setIfChanged(d, "RichText", false) end
 			if d.Name == "DropdownName" or d.Name == "SliderName" or d.Name == "ButtonInteract"
-				or d.Name == "OptionName" then
+				or d.Name == "OptionName" or d.Name == "KeybindName" then
 				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
 			elseif d.Name == "HeaderText" then
 				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
@@ -1559,7 +1585,7 @@ function normalizeSpacing(root)
 		elseif o.Name == "SectionUIListLayout" and o:IsA("UIListLayout") then
 			setIfChanged(o, "Padding", UDim.new(0, 9))
 		elseif o:IsA("UIPadding") and o.Parent and o.Parent.Name == "Header" then
-			setIfChanged(o, "PaddingBottom", UDim.new(0, 7))
+			setIfChanged(o, "PaddingBottom", UDim.new(0, 10))
 		end
 	end
 	if root == base or root == scrolling then
