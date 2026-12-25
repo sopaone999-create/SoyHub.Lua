@@ -856,6 +856,7 @@ local function lightGreen() local a=appearance.accent or Color3.fromRGB(92,255,1
 -- icon rotation and option checkmark size/name fades. We only layer visuals
 -- around those animations and never write their animated properties.
 -- ============================================================
+local WidgetKit = (function()
 local SWITCH_W, SWITCH_H = 34, 18
 local SWITCH_HEAD = 12
 local SWITCH_RIGHT = -8
