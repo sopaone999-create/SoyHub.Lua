@@ -1607,24 +1607,25 @@ local function layoutSuperS(host, w, h, thick, strokeName)
 end
 -- Preset "S" emblems. The classic ribbon stays default; other presets are
 -- drawn as crisp glyph logos with outlines / gradients / layered depth.
-local S_LOGO_STYLES = { "Ribbon S", "Neon Bold", "Hollow Neon", "Gradient S", "Glitch S" }
-local function isKnownLogoStyle(style)
-	for _, s in ipairs(S_LOGO_STYLES) do
+-- Stored on STATE so the main chunk stays under Luau's 200-local limit.
+STATE.sLogoStyles = { "Ribbon S", "Neon Bold", "Hollow Neon", "Gradient S", "Glitch S" }
+function STATE.isKnownLogoStyle(style)
+	for _, s in ipairs(STATE.sLogoStyles or {}) do
 		if s == style then return true end
 	end
 	return false
 end
-local function getLogoFont()
+function STATE.getLogoFont()
 	local ok, f = pcall(function() return Enum.Font.GothamBlack end)
 	if ok and f then return f end
 	ok, f = pcall(function() return Enum.Font.GothamBold end)
 	return (ok and f) or Enum.Font.Code
 end
-local function logoAccentKey(accent)
+function STATE.logoAccentKey(accent)
 	accent = accent or Color3.fromRGB(92, 255, 138)
 	return string.format("%.3f_%.3f_%.3f", accent.R, accent.G, accent.B)
 end
-local function addLogoText(host, name, color, strokeCol, strokeThick, ox, oy, z, gradient)
+function STATE.addLogoText(host, name, color, strokeCol, strokeThick, ox, oy, z, gradient)
 	local lbl = Instance.new("TextLabel")
 	lbl.Name = name
 	lbl.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -1633,7 +1634,7 @@ local function addLogoText(host, name, color, strokeCol, strokeThick, ox, oy, z,
 	lbl.BackgroundTransparency = 1
 	lbl.BorderSizePixel = 0
 	lbl.Text = "S"
-	lbl.Font = getLogoFont()
+	lbl.Font = STATE.getLogoFont()
 	lbl.TextColor3 = color
 	lbl.TextScaled = true
 	lbl.TextWrapped = false
@@ -1658,8 +1659,8 @@ local function addLogoText(host, name, color, strokeCol, strokeThick, ox, oy, z,
 	end
 	return lbl
 end
-local function layoutLogoStyle(host, w, h, thick, style, strokeName, isMini)
-	if not style or style == "Ribbon S" or not isKnownLogoStyle(style) then
+function STATE.layoutLogoStyle(host, w, h, thick, style, strokeName, isMini)
+	if not style or style == "Ribbon S" or not STATE.isKnownLogoStyle(style) then
 		layoutSuperS(host, w, h, thick, strokeName)
 		return
 	end
@@ -1673,25 +1674,25 @@ local function layoutLogoStyle(host, w, h, thick, style, strokeName, isMini)
 	local s = isMini and 0.34 or 1
 	local stroke = isMini and 1.6 or math.max(3, h * 0.04)
 	if style == "Neon Bold" then
-		addLogoText(host, strokeName .. "Shadow", ink, nil, 0, 3 * s, 4 * s, 0)
-		addLogoText(host, strokeName .. "Glow", accent:Lerp(dark, 0.45), nil, 0, 0, 0, 1)
-		addLogoText(host, strokeName .. "Main", accent, ink, stroke, 0, 0, 2,
+		STATE.addLogoText(host, strokeName .. "Shadow", ink, nil, 0, 3 * s, 4 * s, 0)
+		STATE.addLogoText(host, strokeName .. "Glow", accent:Lerp(dark, 0.45), nil, 0, 0, 0, 1)
+		STATE.addLogoText(host, strokeName .. "Main", accent, ink, stroke, 0, 0, 2,
 			ColorSequence.new({ ColorSequenceKeypoint.new(0, bright), ColorSequenceKeypoint.new(1, accent) }))
 	elseif style == "Hollow Neon" then
-		addLogoText(host, strokeName .. "Shadow", accent:Lerp(dark, 0.74), nil, 0, 2 * s, 3 * s, 0)
-		addLogoText(host, strokeName .. "Main", accent:Lerp(dark, 0.90), accent, stroke * 1.15, 0, 0, 2)
+		STATE.addLogoText(host, strokeName .. "Shadow", accent:Lerp(dark, 0.74), nil, 0, 2 * s, 3 * s, 0)
+		STATE.addLogoText(host, strokeName .. "Main", accent:Lerp(dark, 0.90), accent, stroke * 1.15, 0, 0, 2)
 	elseif style == "Gradient S" then
-		addLogoText(host, strokeName .. "Shadow", ink, nil, 0, 3 * s, 4 * s, 0)
-		addLogoText(host, strokeName .. "Main", accent, ink, stroke, 0, 0, 2,
+		STATE.addLogoText(host, strokeName .. "Shadow", ink, nil, 0, 3 * s, 4 * s, 0)
+		STATE.addLogoText(host, strokeName .. "Main", accent, ink, stroke, 0, 0, 2,
 			ColorSequence.new({
 				ColorSequenceKeypoint.new(0, bright),
 				ColorSequenceKeypoint.new(0.5, accent:Lerp(white, 0.25)),
 				ColorSequenceKeypoint.new(1, accent),
 			}))
 	else -- Glitch S
-		addLogoText(host, strokeName .. "BackA", accent:Lerp(dark, 0.42), nil, 0, -4 * s, -2 * s, 0)
-		addLogoText(host, strokeName .. "BackB", accent:Lerp(white, 0.42), nil, 0, 4 * s, 2 * s, 1)
-		addLogoText(host, strokeName .. "Main", accent, ink, stroke * 0.85, 0, 0, 2,
+		STATE.addLogoText(host, strokeName .. "BackA", accent:Lerp(dark, 0.42), nil, 0, -4 * s, -2 * s, 0)
+		STATE.addLogoText(host, strokeName .. "BackB", accent:Lerp(white, 0.42), nil, 0, 4 * s, 2 * s, 1)
+		STATE.addLogoText(host, strokeName .. "Main", accent, ink, stroke * 0.85, 0, 0, 2,
 			ColorSequence.new({ ColorSequenceKeypoint.new(0, bright), ColorSequenceKeypoint.new(1, accent) }))
 	end
 end
