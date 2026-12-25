@@ -1725,7 +1725,7 @@ local function ensureSuperSLogo(sidebar)
 		logo.AnchorPoint = Vector2.new(0.5, 0.5)
 		logo.ZIndex = 3
 		logo.Parent = host
-		layoutLogoStyle(logo, logoW, logoH, thick, style, "SoyHubBrandSStroke", false)
+		STATE.layoutLogoStyle(logo, logoW, logoH, thick, style, "SoyHubBrandSStroke", false)
 	end
 	STATE.superSLogoInfo = { w = logoW, h = logoH, thick = thick, style = style }
 	-- static crooked tilt, no animation loop
@@ -1875,8 +1875,8 @@ local function applyAppearance()
 		titleFrame.ClipsDescendants = false
 		-- mini S matching the selected Logo Shop preset, left of the title text
 		local miniStyle = appearance.logoStyle or "Ribbon S"
-		if not isKnownLogoStyle(miniStyle) then miniStyle = "Ribbon S" end
-		local miniKey = "mini|" .. miniStyle .. "|" .. logoAccentKey(appearance.accent)
+		if not STATE.isKnownLogoStyle(miniStyle) then miniStyle = "Ribbon S" end
+		local miniKey = "mini|" .. miniStyle .. "|" .. STATE.logoAccentKey(appearance.accent)
 		local mini = titleFrame:FindFirstChild("SoyHubMiniS")
 		if mini and mini:GetAttribute("Pattern") ~= miniKey then pcall(function() mini:Destroy() end); mini = nil end
 		if not mini then
