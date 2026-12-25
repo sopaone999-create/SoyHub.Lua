@@ -4661,6 +4661,56 @@ function getLocalVehicleModel()
 	return nil
 end
 
+-- The vehicle model a target is sitting in (nil when on foot). The game's own
+-- bullet code lets shots pass into vehicle occupants: when the primary ray hits
+-- a vehicle body it re-raycasts up to 9 studs through the car against the
+-- occupant characters only. Our visibility / Silent Aim reachability checks
+-- must ignore the TARGET's vehicle for the same reason: otherwise a target in
+-- a car is always "blocked by their own car" and the shot is never rewritten,
+-- so car-vs-car fights just fire straight along the crosshair and miss.
+function getTargetVehicleModel(char)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local seat = hum and hum.SeatPart
+	if not seat then return nil end
+	local model = seat:FindFirstAncestorOfClass("Model")
+	if model and model ~= char then return model end
+	return nil
+end
+
+local function getVehicleModelOfPart(inst)
+	local vehFolder = Workspace:FindFirstChild("Vehicles")
+	if not vehFolder or not inst or not inst:IsDescendantOf(vehFolder) then return nil end
+	local cur = inst:FindFirstAncestorOfClass("Model")
+	while cur do
+		if cur.Parent == vehFolder then return cur end
+		cur = cur:FindFirstAncestorOfClass("Model")
+	end
+	return nil
+end
+
+local function occupantTargetInVehicle(vehicleModel)
+	if not vehicleModel then return nil end
+	local myChar = getChar()
+	for _, d in ipairs(vehicleModel:GetDescendants()) do
+		if d:IsA("Seat") or d:IsA("VehicleSeat") then
+			local occ = d.Occupant
+			local oc = occ and occ.Parent
+			if oc and oc ~= myChar then
+				local opl = Players:GetPlayerFromCharacter(oc)
+				if opl and occ.Health > 0 and (isCombatTarget(opl, oc) or isKnockedTarget(opl, oc)) then
+					return {
+						player = opl, char = oc, hum = occ,
+						root = oc:FindFirstChild("HumanoidRootPart"),
+						head = oc:FindFirstChild("Head"),
+						knocked = isKnockedChar(oc),
+					}
+				end
+			end
+		end
+	end
+	return nil
+end
+
 -- Approximate origin of the game's own bullet raycast (WeaponController origin):
 -- third-person hip fire starts at the character's Head; first-person / scoped
 -- fire starts at the eye/camera.
@@ -4689,7 +4739,11 @@ function isTargetVisible(t, part)
 	if myChar then table.insert(ignore, myChar) end
 	local myVeh = getLocalVehicleModel()
 	if myVeh then table.insert(ignore, myVeh) end
-	if t and t.char then table.insert(ignore, t.char) end
+	if t and t.char then
+		table.insert(ignore, t.char)
+		local tVeh = getTargetVehicleModel(t.char)
+		if tVeh then table.insert(ignore, tVeh) end
+	end
 	params.FilterDescendantsInstances = ignore
 	local res = Workspace:Raycast(origin, dir, params)
 	return res == nil
@@ -4753,11 +4807,20 @@ function raycastVisible(origin, targetPos, ignore)
 	-- vehicle, and the game's own raycast ignores the shooter's vehicle model.
 	local myVeh = getLocalVehicleModel()
 	if myVeh then table.insert(list, myVeh) end
+	local function addIgnored(v)
+		table.insert(list, v)
+		-- If the ignored instance is a character model, also ignore the vehicle
+		-- they are seated in (car-vs-car shots enter occupant characters).
+		if typeof(v) == "Instance" and v:IsA("Model") and v:FindFirstChildOfClass("Humanoid") then
+			local tv = getTargetVehicleModel(v)
+			if tv then table.insert(list, tv) end
+		end
+	end
 	if ignore then
 		if typeof(ignore) == "table" then
-			for _, v in ipairs(ignore) do table.insert(list, v) end
+			for _, v in ipairs(ignore) do addIgnored(v) end
 		else
-			table.insert(list, ignore)
+			addIgnored(ignore)
 		end
 	end
 	params.FilterDescendantsInstances = list
