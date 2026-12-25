@@ -1579,11 +1579,11 @@ local function styleObject(obj, base)
 	end
 
 	if obj:IsA("Frame") and obj.Name == "Dropdown" then
-		dressDropdownWidget(obj)
+		WidgetKit.dressDropdownWidget(obj)
 		return
 	end
 	if obj:IsA("TextButton") and obj.Name == "Option" then
-		dressDropdownOption(obj)
+		WidgetKit.dressDropdownOption(obj)
 		return
 	end
 
@@ -1900,11 +1900,11 @@ local function enforceDropdownChecks(base)
 								if rw < 80 then rw = 255 end
 								fitTextSize(optName, 13, 11, math.max(80, rw - 50), 2)
 							end
-							dressDropdownOption(opt)
+							WidgetKit.dressDropdownOption(opt)
 						end
 					end
 				end
-				dressDropdownWidget(dd)
+				WidgetKit.dressDropdownWidget(dd)
 			end
 		end
 	end
@@ -1960,18 +1960,18 @@ local function normalizeElementLayout(base)
 			end
 			if badge then
 				setIfChanged(badge, "AnchorPoint", Vector2.new(1, 0.5))
-				setIfChanged(badge, "Position", UDim2.new(1, SWITCH_BADGE_RIGHT, 0.5, 0))
+				setIfChanged(badge, "Position", UDim2.new(1, WidgetKit.SWITCH_BADGE_RIGHT, 0.5, 0))
 				setIfChanged(badge, "Size", UDim2.fromOffset(40, 18))
 				setIfChanged(badge, "TextSize", 9.5)
 			end
 			if sw and sw:IsA("GuiObject") then
 				setIfChanged(sw, "AnchorPoint", Vector2.new(1, 0.5))
-				setIfChanged(sw, "Position", UDim2.new(1, SWITCH_RIGHT, 0.5, 0))
-				setIfChanged(sw, "Size", UDim2.fromOffset(SWITCH_W, SWITCH_H))
+				setIfChanged(sw, "Position", UDim2.new(1, WidgetKit.SWITCH_RIGHT, 0.5, 0))
+				setIfChanged(sw, "Size", UDim2.fromOffset(WidgetKit.SWITCH_W, WidgetKit.SWITCH_H))
 			end
 			if nameObj then
 				local startX = icon and 27 or 8
-				local reserve = badge and (SWITCH_BADGE_RESERVE + startX) or (SWITCH_LABEL_RESERVE + startX)
+				local reserve = badge and (WidgetKit.SWITCH_BADGE_RESERVE + startX) or (WidgetKit.SWITCH_LABEL_RESERVE + startX)
 				setIfChanged(nameObj, "AnchorPoint", Vector2.new(0, 0.5))
 				setIfChanged(nameObj, "Position", UDim2.new(0, startX, 0.5, 0))
 				setIfChanged(nameObj, "Size", UDim2.new(1, -reserve, 1, 0))
@@ -2067,9 +2067,9 @@ local function normalizeElementLayout(base)
 	end
 	for _, d in ipairs(base:GetDescendants()) do
 		if d:IsA("Frame") and d.Name == "Dropdown" then
-			pcall(dressDropdownWidget, d)
+			pcall(WidgetKit.dressDropdownWidget, d)
 		elseif d:IsA("TextButton") and d.Name == "Option" then
-			pcall(dressDropdownOption, d)
+			pcall(WidgetKit.dressDropdownOption, d)
 		elseif d:IsA("ImageButton") and d.Name == "Toggle" and d.Parent and d.Parent.Name == "Toggle" then
 			pcall(paintSwitch, d)
 		end
@@ -4900,7 +4900,7 @@ function refreshFeatureDisplay(f)
 		if nameObj and nameObj:IsA("TextLabel") then
 			nameObj.TextColor3 = f.active and appearance.text or appearance.text:Lerp(appearance.accent, 0.32)
 			local startX = icon and 27 or 8
-			local reserve = badge and (SWITCH_BADGE_RESERVE + startX) or (SWITCH_LABEL_RESERVE + startX)
+			local reserve = badge and (WidgetKit.SWITCH_BADGE_RESERVE + startX) or (WidgetKit.SWITCH_LABEL_RESERVE + startX)
 			local rw = f.frame.AbsoluteSize.X
 			if rw < 80 then rw = 271 end
 			fitTextSize(nameObj, 13, 11, math.max(80, rw - reserve), 2)
@@ -5292,7 +5292,7 @@ function registerFeature(id, cfg)
 		local badge = Instance.new("TextButton")
 		badge.Name = "SoyHubBindBadge"
 		badge.AnchorPoint = Vector2.new(1, 0.5)
-		badge.Position = UDim2.new(1, SWITCH_BADGE_RIGHT, 0.5, 0)
+		badge.Position = UDim2.new(1, WidgetKit.SWITCH_BADGE_RIGHT, 0.5, 0)
 		badge.Size = UDim2.fromOffset(40, 18)
 		pcall(function() badge.BackgroundColor3 = appearance.input or Color3.fromRGB(16,30,22) end)
 		badge.BackgroundTransparency = 0
@@ -11351,14 +11351,14 @@ if baseNow then
 			elseif obj:IsA("GuiObject") and (obj.Name == "Section" or obj.Name == "Dropdown" or obj.Name == "Toggle") then
 				normalizeElementLayout(obj)
 			elseif obj:IsA("TextButton") and obj.Name == "Option" then
-				dressDropdownOption(obj)
+				WidgetKit.dressDropdownOption(obj)
 			elseif obj:IsA("TextLabel") and (obj.Name == "OptionName" or obj.Name == "Checkmark") and obj.Parent and obj.Parent.Name == "Option" then
-				dressDropdownOption(obj.Parent)
+				WidgetKit.dressDropdownOption(obj.Parent)
 			end
 			if obj.Name == "DropdownName" or obj.Name == "DropdownImage" or obj.Name == "Interact" then
 				local cur = obj.Parent
 				while cur and cur.Name ~= "Dropdown" do cur = cur.Parent end
-				if cur then pcall(dressDropdownWidget, cur) end
+				if cur then pcall(WidgetKit.dressDropdownWidget, cur) end
 			end
 			if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
 				guardFont(obj)
