@@ -4538,6 +4538,18 @@ function isFriendly(plr)
 	return true
 end
 
+-- Safe zones (Police Station, The Yard, safe houses, etc.): ROB RUNNERS sets
+-- LocalPlayer attribute "Zone" to "Green" while protected and "Red" in hot
+-- zones. Any auto-fire feature must stay completely silent there so it never
+-- wastes ammo, makes noise, or tries to shoot protected players.
+function STATE.inSafeZone()
+	local lp = LocalPlayer
+	if not lp then return false end
+	local z = lp:GetAttribute("Zone")
+	if z == nil then return false end
+	return tostring(z) ~= "Red"
+end
+
 -- The game's own Hostile(plr) module (same one AimAssist / server damage rules use).
 local hostileFn = nil
 do
@@ -5658,6 +5670,7 @@ function getCurrentSeat()
 end
 
 function attemptDamage(target, amount)
+	if STATE.inSafeZone() then return end
 	if GAME_HOOKS.damageRemote then
 		pcall(function() GAME_HOOKS.damageRemote:FireServer(target.hum, amount) end)
 	end
@@ -5895,6 +5908,10 @@ local function triggerbotApply(on)
 	STATE.triggerSemiArmed = true
 end
 local function triggerbotTick(dt, f)
+	if STATE.inSafeZone() then
+		STATE.triggerReleaseAt = nil
+		return
+	end
 	local c = getCamera()
 	if not c then return end
 	local fire = GAME_HOOKS.getWeaponFireInfo()
@@ -6115,6 +6132,7 @@ local function defenseNote(action, detail)
 end
 
 function STATE.triggerDamageDefense(fromPos, source)
+	if STATE.inSafeZone() then return end
 	local now = os.clock()
 	STATE.defenseUntil = now + 1.8
 	STATE.defenseFrom = typeof(fromPos) == "Vector3" and fromPos or nil
@@ -6240,6 +6258,12 @@ local function defenseTick(dt, f)
 		defenseLastChar = char
 		defenseLastHealth = hum and hum.Health or nil
 	end
+	if STATE.inSafeZone() then
+		STATE.defenseTarget = nil
+		STATE.defenseUntil = 0
+		defenseLastHealth = hum and hum.Health or nil
+		return
+	end
 	-- The game's own hit notification (the HUD uses the same event).
 	local hitId = STATE.defenseHitId or 0
 	if hitId ~= defenseSeenHitId then
@@ -6340,6 +6364,7 @@ registerFeature("Auto Kill", {
 	name = "Auto Kill", section = combatLeft, icon = ICON.kill,
 	mode = "Toggle",
 	tick = function(dt, f)
+		if STATE.inSafeZone() then return end
 		local now = os.clock()
 		if now - (OPTS.lastAutoKill or 0) < 0.5 then return end
 		local root = getRoot()
@@ -6360,6 +6385,7 @@ registerFeature("Kill Aura / Reach", {
 	name = "Kill Aura", section = combatLeft, icon = ICON.hbe,
 	mode = "Toggle",
 	tick = function(dt, f)
+		if STATE.inSafeZone() then return end
 		local now = os.clock()
 		if now - lastAura < 0.25 then return end
 		lastAura = now
@@ -8335,6 +8361,7 @@ end
 -- so the server validates real Head + torso part hits at full aim/ESP range.
 local killAllShotAt = 0
 local function killAllVolley()
+	if STATE.inSafeZone() then return 0 end
 	local c = getCamera()
 	if not c then return 0 end
 	local origin = c.CFrame.Position
