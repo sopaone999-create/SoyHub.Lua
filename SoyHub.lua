@@ -1261,6 +1261,22 @@ dressDropdownWidget = function(dd)
 	end
 end
 
+return {
+	SWITCH_W = SWITCH_W,
+	SWITCH_H = SWITCH_H,
+	SWITCH_HEAD = SWITCH_HEAD,
+	SWITCH_RIGHT = SWITCH_RIGHT,
+	SWITCH_BADGE_RIGHT = SWITCH_BADGE_RIGHT,
+	SWITCH_LABEL_RESERVE = SWITCH_LABEL_RESERVE,
+	SWITCH_BADGE_RESERVE = SWITCH_BADGE_RESERVE,
+	ensureDecoStroke = ensureDecoStroke,
+	ensureSwitchFill = ensureSwitchFill,
+	dressSwitchThumb = dressSwitchThumb,
+	dressDropdownWidget = dressDropdownWidget,
+	dressDropdownOption = dressDropdownOption,
+}
+end)()
+
 local currentTabLineWidth = 0
 local function updateCurrentTabLine(obj, line)
 	if not obj or not line then return end
