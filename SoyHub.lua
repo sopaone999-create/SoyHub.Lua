@@ -417,9 +417,8 @@ local UI_PRESETS = {
 		base = Color3.fromRGB(20, 22, 25), sidebar = Color3.fromRGB(26, 28, 32), content = Color3.fromRGB(20, 22, 25),
 		section = Color3.fromRGB(31, 34, 39), input = Color3.fromRGB(40, 44, 51),
 		accent = Color3.fromRGB(107, 182, 255), text = Color3.fromRGB(242, 245, 250), dim = Color3.fromRGB(154, 163, 176),
-		gradient = false, gradB = Color3.fromRGB(20, 22, 25), anim = "none",
-		background = "None", menuAnim = false, sparkles = false, guiGlow = false,
-		ambientSnow = false, ambientStars = false, ambientClouds = false,
+		gradient = false, gradB = Color3.fromRGB(20, 22, 25),
+		background = "None", guiGlow = false,
 	},
 	["Gamesense"] = {
 		corner = "sharp", cornerRadius = 0, uiFont = "Code", headerFont = "Code",
@@ -429,9 +428,8 @@ local UI_PRESETS = {
 		base = Color3.fromRGB(11, 13, 17), sidebar = Color3.fromRGB(16, 19, 25), content = Color3.fromRGB(11, 13, 17),
 		section = Color3.fromRGB(20, 25, 34), input = Color3.fromRGB(28, 36, 48),
 		accent = Color3.fromRGB(0, 200, 255), text = Color3.fromRGB(230, 238, 248), dim = Color3.fromRGB(120, 138, 160),
-		gradient = false, gradB = Color3.fromRGB(11, 13, 17), anim = "none",
-		background = "None", menuAnim = false, sparkles = false, guiGlow = false,
-		ambientSnow = false, ambientStars = false, ambientClouds = false,
+		gradient = false, gradB = Color3.fromRGB(11, 13, 17),
+		background = "None", guiGlow = false,
 	},
 }
 local uiPresetOrder = { "SoyHub Default", "Neverlose", "Gamesense" }
@@ -568,29 +566,20 @@ local themes = {
 local themeOrder = { "Hacker Green", "ImGui Dark", "VS Code", "Nord", "Dracula", "Cyber Mint", "Rose Noir", "Solar Amber", "Ice Glass", "Mono White", "Crimson Terminal", "Ocean Blue", "Toxic Lime", "Violet Haze", "Sunset Orange", "Slate Pro", "Neverlose", "Gamesense" }
 local bgNames = { "None", "Grid", "Scanlines", "Starfield", "Crosshair Glow", "Aurora Dots", "Vignette", "Matrix Rain" }
 
+-- Removed cosmetic-effect settings: never load from old configs or save again.
+local REMOVED_APPEARANCE_KEYS = {
+	menuAnim = true, sparkles = true, sparkleAmount = true, bgAnimSpeed = true, anim = true,
+	ambientSnow = true, ambientStars = true, ambientClouds = true,
+	ambientSnowAmount = true, ambientStarAmount = true, ambientCloudAmount = true,
+	ambientSnowSpeed = true, ambientStarSpeed = true, ambientCloudSpeed = true,
+}
 local SOYHUB_DEFAULTS = {
-	background = "Grid", ambientSnow = false, ambientStars = false, ambientClouds = false,
-	ambientSnowAmount = 70, ambientStarAmount = 90, ambientCloudAmount = 8,
-	ambientSnowSpeed = 1, ambientStarSpeed = 1, ambientCloudSpeed = 1,
-	menuAnim = false, bgAnimSpeed = 1, sparkles = false, sparkleAmount = 2, guiGlow = true,
+	background = "Grid", guiGlow = true,
 	uiFont = "Code", headerFont = "Code",
 }
 local appearance = {
 	theme = "Hacker Green",
 	background = "Grid",
-	ambientSnow = false,
-	ambientStars = false,
-	ambientClouds = false,
-	ambientSnowAmount = 70,
-	ambientStarAmount = 90,
-	ambientCloudAmount = 8,
-	ambientSnowSpeed = 1.0,
-	ambientStarSpeed = 1.0,
-	ambientCloudSpeed = 1.0,
-	menuAnim = false,
-	bgAnimSpeed = 1.0,
-	sparkles = false,
-	sparkleAmount = 2,
 	guiGlow = true,
 	width = 860,
 	height = 680,
@@ -2762,7 +2751,7 @@ local UNDO_STACK = {}
 snapshotAppearance = function()
 	local t = {}
 	for k, v in pairs(appearance) do
-		if type(v) ~= "table" then t[k] = v end
+		if type(v) ~= "table" and not REMOVED_APPEARANCE_KEYS[k] then t[k] = v end
 	end
 	return t
 end
@@ -3260,28 +3249,12 @@ menuLeft:Dropdown({
 	end,
 }, "MenuBackground")
 
-menuRight:Header({ Text = "effects" })
-menuRight:Toggle({
-	Name = "Menu Anim",
-	Default = appearance.menuAnim,
-	Callback = function(v) appearance.menuAnim = v; buildBackground(appearance.background) end,
-}, "MenuAnim")
-
-menuRight:Toggle({
-	Name = "Sparkles",
-	Default = appearance.sparkles,
-	Callback = function(v) appearance.sparkles = v end,
-}, "CrosshairSparkles")
-
+menuRight:Header({ Text = "ui" })
 menuRight:Toggle({
 	Name = "GUI Glow",
 	Default = appearance.guiGlow,
 	Callback = function(v) appearance.guiGlow = v; applyAppearance() end,
 }, "GuiGlow")
-
-menuRight:SubLabel({ Text = "Glow is blurred (layered) + GUI-only." })
-menuRight:SubLabel({ Text = "No camera/DOF blur is used." })
-menuRight:Header({ Text = "ui" })
 menuRight:Toggle({
 	Name = "Notifications",
 	Default = Window:GetNotificationsState(),
@@ -3289,26 +3262,6 @@ menuRight:Toggle({
 		Window:SetNotificationsState(v)
 	end,
 }, "MenuNotifications")
-
-menuRight:Slider({
-	Name = "Anim Speed",
-	Default = appearance.bgAnimSpeed,
-	Minimum = 0.2,
-	Maximum = 3,
-	DisplayMethod = "Value",
-	Precision = 1,
-	Suffix = "x",
-	Callback = function(v) appearance.bgAnimSpeed = v end,
-}, "BgAnimSpeed")
-menuRight:Slider({
-	Name = "Sparkle Count",
-	Default = appearance.sparkleAmount,
-	Minimum = 1,
-	Maximum = 8,
-	DisplayMethod = "Round",
-	Precision = 0,
-	Callback = function(v) appearance.sparkleAmount = v end,
-}, "SparkleAmount")
 
 -- =========================
 -- Settings tab
@@ -3353,7 +3306,7 @@ settingsLeft:Button({
 })
 
 settingsRight:Header({ Text = "ui" })
-settingsRight:Paragraph({ Header = "menu", Body = "UI toggles moved to the Menu tab." })
+settingsRight:Paragraph({ Header = "menu", Body = "GUI Glow and Notifications are on the Menu tab." })
 
 settingsRight:Header({ Text = "config" })
 settingsRight:Paragraph({ Header = "named configs", Body = "Scroll down to the bottom of Settings for named Save / Load configs. Saves everything: appearance, options, binds, modes and active states." })
@@ -3500,8 +3453,10 @@ local function loadSlot(rawName)
 	pushUndo("load config: " .. name)
 	if type(data.appearance) == "table" then
 		for k, raw in pairs(data.appearance) do
-			local v = decodeVal(raw)
-			if v ~= nil then appearance[k] = v end
+			if not REMOVED_APPEARANCE_KEYS[k] then
+				local v = decodeVal(raw)
+				if v ~= nil then appearance[k] = v end
+			end
 		end
 	end
 	if type(data.opts) == "table" then
