@@ -2802,13 +2802,15 @@ applyUIPreset = function(name, keepColors)
 		for k, v in pairs(preset) do
 			if type(v) ~= "table" and k ~= "corner" and k ~= "cornerRadius" and k ~= "uiFont"
 				and k ~= "headerFont" and k ~= "titleSize" and k ~= "tabSize"
-				and k ~= "headerTextSize" and k ~= "strokeTint" and k ~= "anim" then
+				and k ~= "headerTextSize" and k ~= "strokeTint" and not REMOVED_APPEARANCE_KEYS[k] then
 				appearance[k] = v
 			end
 		end
 		appearance.theme = (name == "SoyHub Default") and "Hacker Green" or name
 		if name == "SoyHub Default" and themes["Hacker Green"] then
-			for k, v in pairs(themes["Hacker Green"]) do appearance[k] = v end
+			for k, v in pairs(themes["Hacker Green"]) do
+				if not REMOVED_APPEARANCE_KEYS[k] then appearance[k] = v end
+			end
 			for k, v in pairs(SOYHUB_DEFAULTS) do appearance[k] = v end
 			appearance.corner, appearance.cornerRadius = "sharp", 0
 		end
@@ -3230,7 +3232,9 @@ themeDropdown = menuLeft:Dropdown({
 			appearance.uiPreset = "SoyHub Default"
 			local preset = themes[value]
 			if preset then
-				for k, v in pairs(preset) do appearance[k] = v end
+				for k, v in pairs(preset) do
+					if not REMOVED_APPEARANCE_KEYS[k] then appearance[k] = v end
+				end
 			end
 			appearance.corner = "sharp"
 			appearance.cornerRadius = 0
@@ -10814,7 +10818,9 @@ if baseNow then
 		STATE.styleBusy = true
 		pcall(function()
 			styleObject(obj, b)
-			if obj:IsA("GuiObject") and (obj.Name == "Section" or obj.Name == "Dropdown" or obj.Name == "Toggle") then
+			if obj:IsA("ScrollingFrame") and obj.Name == "ElementsScrolling" then
+				normalizeSpacing(obj)
+			elseif obj:IsA("GuiObject") and (obj.Name == "Section" or obj.Name == "Dropdown" or obj.Name == "Toggle") then
 				normalizeElementLayout(obj)
 			end
 			if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
