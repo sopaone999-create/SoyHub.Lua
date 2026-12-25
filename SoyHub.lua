@@ -1322,6 +1322,11 @@ local function refreshTabHighlight()
 		if tab:IsA("TextButton") then
 			local n = tab:FindFirstChild("TabSwitcherName")
 			local active = n and string.lower(n.Text) == string.lower(activeTabName)
+			-- Keep the active row tint in sync with the instant tab swap (no flicker / stale highlight).
+			local rowColor = active and accentMix(0.82) or (appearance.sidebar or Color3.fromRGB(8, 14, 11))
+			local rowT = appearance.glass and (active and 0.10 or 0.30) or 0
+			setIfChanged(tab, "BackgroundColor3", rowColor)
+			setIfChanged(tab, "BackgroundTransparency", rowT)
 			local stroke = tab:FindFirstChild("TabSwitcherUIStroke")
 			if stroke then
 				local col, th
@@ -1342,6 +1347,7 @@ local function refreshTabHighlight()
 			local wrap = tab:FindFirstChild("SoyHubTabIconWrap")
 			if wrap then
 				setIfChanged(wrap, "BackgroundColor3", active and (appearance.accent or Color3.fromRGB(92,255,138)):Lerp(appearance.input or Color3.fromRGB(16,30,22), 0.78) or (appearance.input or Color3.fromRGB(16,30,22)))
+				setIfChanged(wrap, "BackgroundTransparency", active and 0.10 or (appearance.glass and 0.30 or 0.12))
 			end
 			local icon = wrap and wrap:FindFirstChild("SoyHubTabIcon")
 			if icon then setIfChanged(icon, "ImageColor3", active and (appearance.text or Color3.fromRGB(220,255,228)):Lerp(appearance.accent or Color3.fromRGB(92,255,138), 0.10) or (appearance.dim or Color3.fromRGB(110,160,125))) end
