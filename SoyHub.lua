@@ -406,7 +406,7 @@ end
 local UI_PRESETS = {
 	["SoyHub Default"] = {
 		corner = "sharp", cornerRadius = 0, uiFont = "Code", headerFont = "Code",
-		titleSize = 15, tabSize = 12, headerTextSize = 20,
+		titleSize = 16, tabSize = 13, headerTextSize = 20,
 		strokeTint = nil, -- use accent blend (approved look)
 	},
 	["Neverlose"] = {
