@@ -9206,6 +9206,21 @@ STATE.smartSilentTarget = function(mp)
 	local pxScale = (vpSize.Y * 0.5) / math.tan(math.rad(math.clamp(cam.FieldOfView, 20, 120) * 0.5))
 	local look = cam.CFrame.LookVector
 	local camPos = cam.CFrame.Position
+	-- Bullets do not start at the third-person camera: on foot they start at the
+	-- character's head, and inside a vehicle at the seated head (the game's own
+	-- bullet raycast skips the vehicle model, and our raycastVisible skips it
+	-- too). A target only counts as hittable if the shot from there can reach it,
+	-- otherwise Triggerbot / Auto Fire would keep firing while every shot is
+	-- blocked at the muzzle (the in-car magazine dump).
+	local shotOrigin = getShotOrigin()
+	local function canSeeFrom(origin, part, t)
+		local vis = raycastVisible(origin, part.Position, t.char)
+		if not vis and effStuds > 0 then
+			local nearPos = part.Position + (origin - part.Position).Unit * (effStuds * 0.5)
+			vis = raycastVisible(origin, nearPos, t.char)
+		end
+		return vis
+	end
 	local best, bestScore, hidden, hiddenScore = nil, math.huge, nil, math.huge
 	for _, t in ipairs(getTargetChars(false, true)) do
 		-- Chosen aim bone + every HBE-expanded bone (deduped: Head was projected twice).
@@ -9242,13 +9257,15 @@ STATE.smartSilentTarget = function(mp)
 						end
 					end
 					if score <= fov then
-						local vis = raycastVisible(camPos, part.Position, t.char)
-						if not vis and effStuds > 0 then
-							local nearPos = part.Position + (camPos - part.Position).Unit * (effStuds * 0.5)
-							vis = raycastVisible(camPos, nearPos, t.char)
+						local vis = canSeeFrom(camPos, part, t)
+						if vis and shotOrigin and (shotOrigin - camPos).Magnitude > 1.5 then
+							vis = canSeeFrom(shotOrigin, part, t)
 						end
 						if vis then
-							local weighted = score + dist * 0.0005
+							-- Knocked / downed players are low-priority finishers:
+							-- shooting a live threat still wins unless the downed
+							-- player is much closer to the crosshair.
+							local weighted = score + dist * 0.0005 + (t.knocked and 45 or 0)
 							if weighted < bestScore then
 								bestScore = weighted
 								best = { target = t, part = part, screenDist = score, worldPos = part.Position, visible = true }
