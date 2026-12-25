@@ -966,7 +966,7 @@ end
 
 -- Crisp, consistent typography across every tab (MacLib defaults are tiny).
 -- Sizes scale with the window; these are comfortable at the default 860x680.
-local TEXT_SIZE_TARGETS = {
+STATE.textSizeTargets = {
 	HeaderText = 13, ParagraphHeader = 13, ParagraphBody = 11,
 	SubLabel = 11, LabelText = 11, Subtitle = 11,
 	ToggleName = 13, ButtonInteract = 13,
