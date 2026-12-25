@@ -80,6 +80,13 @@ STATE._cleaning = nil
 end
 
 if STATE.cleanup then pcall(STATE.cleanup) end
+-- Safety: never carry over a stale client-side ReloadTime patch from older builds.
+if STATE.origStatReloadTimes then
+	for stat, rt in pairs(STATE.origStatReloadTimes) do
+		pcall(function() stat.ReloadTime = rt end)
+	end
+	table.clear(STATE.origStatReloadTimes)
+end
 STATE.cleanup = cleanupOld
 if STATE.onCleanup then
 	pcall(function()
@@ -89,7 +96,47 @@ if STATE.onCleanup then
 	end)
 end
 
-local MacLib = loadstring(game:HttpGet("https://github.com/biggaboy212/Maclib/releases/latest/download/maclib.txt"))()
+-- MacLib ships a broken Slider drag handler: on InputChanged it passes the
+-- MouseMovement InputObject (whose .Position is a per-frame DELTA) into
+-- SetValue as if it were an absolute screen position, so sliders jump to random
+-- values / slide backwards. Patch the fetched source to use GetMouseLocation()
+-- for drags, accept Vector2 positions, and fix the invalid-typed-value display.
+local function loadPatchedMacLib()
+	local url = "https://github.com/biggaboy212/Maclib/releases/latest/download/maclib.txt"
+	local src = game:HttpGet(url)
+	local okPatch, patched = pcall(function()
+		local s = src
+		local function replacePlain(text, old, new)
+			local a, b = string.find(text, old, 1, true)
+			if not a then return text, false end
+			return string.sub(text, 1, a - 1) .. new .. string.sub(text, b + 1), true
+		end
+		s = replacePlain(s,
+			'if typeof(val) == "Instance" then\n\t\t\t\t\t\t\tlocal input = val\n\t\t\t\t\t\t\tposXScale = math.clamp((input.Position.X - sliderBar.AbsolutePosition.X) / sliderBar.AbsoluteSize.X, 0, 1)',
+			'if typeof(val) == "Instance" or typeof(val) == "Vector2" then\n\t\t\t\t\t\t\tlocal px = (typeof(val) == "Vector2") and val.X or val.Position.X\n\t\t\t\t\t\t\tposXScale = math.clamp((px - sliderBar.AbsolutePosition.X) / math.max(1, sliderBar.AbsoluteSize.X), 0, 1)')
+		s = replacePlain(s,
+			'if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then\n\t\t\t\t\t\t\tSetValue(input)',
+			'if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then\n\t\t\t\t\t\t\tSetValue(UserInputService:GetMouseLocation())')
+		s = replacePlain(s,
+			'sliderValue.Text = ValueDisplayMethod(sliderValue)',
+			'sliderValue.Text = ValueDisplayMethod(finalValue, SliderFunctions.Settings.Precision)')
+		assert(s ~= src, "MacLib slider patch did not match")
+		return s
+	end)
+	if okPatch and patched then
+		local fn = loadstring(patched)
+		if fn then
+			local okRun, lib = pcall(fn)
+			if okRun and type(lib) == "table" then
+				STATE.macLibSliderPatched = true
+				return lib
+			end
+		end
+	end
+	STATE.macLibSliderPatched = false
+	return loadstring(src)()
+end
+local MacLib = loadPatchedMacLib()
 
 local function detectExecutor()
 	local name
@@ -1442,7 +1489,7 @@ function normalizeSpacing(root)
 end
 
 -- Smooth bold emblem "Super S" ribbon: sharp tapered tips, dark outline and a
--- soft bevel highlight Ã¢â‚¬â€ same green shade, no crude sticks, no animation.
+-- soft bevel highlight â€” same green shade, no crude sticks, no animation.
 local superSRibbon = {
 	{ 0.94, 0.14, 0.58 }, { 0.78, 0.07, 0.88 }, { 0.55, 0.07, 1.00 },
 	{ 0.34, 0.12, 1.00 }, { 0.20, 0.24, 0.96 }, { 0.22, 0.37, 0.90 },
@@ -4488,15 +4535,59 @@ function isFriendly(plr)
 	return true
 end
 
-function getTargetChars(includeSelf)
+-- The game's own Hostile(plr) module (same one AimAssist / server damage rules use).
+local hostileFn = nil
+do
+	local ok, fn = pcall(function()
+		local client = LocalPlayer and LocalPlayer.PlayerScripts:FindFirstChild("Client")
+		local hm = client and client:FindFirstChild("Hostile")
+		return hm and require(hm) or nil
+	end)
+	if ok and type(fn) == "function" then hostileFn = fn end
+end
+
+-- Exact server-side target eligibility (AimAssistController copies the same rules):
+-- alive, hostile, not downed/jailed/shielded/tutorial.
+function isCombatTarget(plr, char)
+	if not plr or plr == LocalPlayer then return false end
+	local c = char or plr.Character
+	if not c then return false end
+	local h = c:FindFirstChildOfClass("Humanoid")
+	local r = c:FindFirstChild("HumanoidRootPart")
+	if not h or not r or h.Health <= 0 then return false end
+	if isFriendly(plr) then return false end
+	if hostileFn then
+		local ok, hostile = pcall(hostileFn, plr)
+		if ok and hostile == false then return false end
+	end
+	if c:GetAttribute("Dead") == true or c:GetAttribute("Downed") == true then return false end
+	if plr:GetAttribute("Jailed") == true then return false end
+	local shieldUntil = tonumber(c:GetAttribute("ShieldUntil")) or 0
+	if shieldUntil > workspace:GetServerTimeNow() then return false end
+	if plr:GetAttribute("TutorialStep") ~= nil then return false end
+	return true
+end
+
+function getTargetChars(includeSelf, combatOnly)
 	local out = {}
+	local serverNow = combatOnly and workspace:GetServerTimeNow() or nil
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LocalPlayer or includeSelf then
 			local c = plr.Character
 			local h = c and c:FindFirstChildOfClass("Humanoid")
 			local r = c and c:FindFirstChild("HumanoidRootPart")
 			if h and r and h.Health > 0 and not isFriendly(plr) then
-				table.insert(out, { player = plr, char = c, hum = h, root = r, head = c:FindFirstChild("Head") })
+				local ok = true
+				if combatOnly then
+					ok = isCombatTarget(plr, c)
+					if ok and serverNow then
+						local shieldUntil = tonumber(c:GetAttribute("ShieldUntil")) or 0
+						if shieldUntil > serverNow then ok = false end
+					end
+				end
+				if ok then
+					table.insert(out, { player = plr, char = c, hum = h, root = r, head = c:FindFirstChild("Head") })
+				end
 			end
 		end
 	end
@@ -4542,26 +4633,38 @@ function getAimPart(t, bone)
 	return best or t.root
 end
 
+local VIS_RAY_PARAMS = nil
+local VIS_RAY_BASE = nil
+local function getVisRayParams()
+	if not VIS_RAY_PARAMS then
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.IgnoreWater = true
+		pcall(function()
+			if PhysicsService:IsCollisionGroupRegistered("Bullet") then params.CollisionGroup = "Bullet" end
+		end)
+		local base = {}
+		-- Match the game's own bullet raycast filter: Effects, Loot and Zones are
+		-- non-solid client folders the game skips, but Workspace:Raycast still hits
+		-- them by default and would falsely mark clear targets as blocked.
+		for _, nm in ipairs({ "Effects", "Loot", "Zones" }) do
+			local f = Workspace:FindFirstChild(nm)
+			if f then table.insert(base, f) end
+		end
+		VIS_RAY_PARAMS = params
+		VIS_RAY_BASE = base
+	end
+	return VIS_RAY_PARAMS, VIS_RAY_BASE
+end
+
 function raycastVisible(origin, targetPos, ignore)
 	if OPTS.wallbang then return true end
 	local c = getCamera()
 	if not c then return false end
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.IgnoreWater = true
-	pcall(function()
-		if PhysicsService:IsCollisionGroupRegistered("Bullet") then params.CollisionGroup = "Bullet" end
-	end)
-	local list = {}
+	local params, base = getVisRayParams()
+	local list = table.clone(base)
 	local myChar = LocalPlayer and LocalPlayer.Character
 	if myChar then table.insert(list, myChar) end
-	-- Match the game's own bullet raycast filter: Effects, Loot and Zones are
-	-- non-solid client folders the game skips, but Workspace:Raycast still hits
-	-- them by default and would falsely mark clear targets as blocked.
-	for _, nm in ipairs({ "Effects", "Loot", "Zones" }) do
-		local f = Workspace:FindFirstChild(nm)
-		if f then table.insert(list, f) end
-	end
 	if ignore then
 		if typeof(ignore) == "table" then
 			for _, v in ipairs(ignore) do table.insert(list, v) end
@@ -4702,20 +4805,21 @@ function getWeaponFireInfo()
 	-- config's Mode to "Auto", so the game's own hold-to-fire loop drives the
 	-- gun and we must not pulse synthetic clicks on top of it.
 	local semi = mode ~= "Auto" and not melee
+	-- Read the LIVE patched WeaponStats interval (applyWeaponMods already applies
+	-- Rapid Fire to both RPM and FireInterval); never double-apply Rapid Fire here.
 	local interval = 0.12
+	local id = tostring(w.Id or "")
 	pcall(function()
-		if type(GAME_HOOKS.weaponConfigs.FireInterval) == "function" then
+		local stat = id ~= "" and type(GAME_HOOKS.weaponStatFor) == "function" and GAME_HOOKS.weaponStatFor(id) or nil
+		if type(stat) == "table" and type(stat.FireInterval) == "number" and stat.FireInterval > 0 then
+			interval = stat.FireInterval
+		elseif type(GAME_HOOKS.weaponConfigs.FireInterval) == "function" then
 			local v = GAME_HOOKS.weaponConfigs.FireInterval(w)
 			if type(v) == "number" and v > 0 then interval = v end
 		end
 	end)
-	if interval < 0.08 then interval = 0.08 end
-	local rf = FEATURES and FEATURES["Rapid Fire"]
-	if rf and rf.active then
-		local mult = math.clamp(tonumber(OPTS.rapidFireMult) or 2, 1, 5)
-		interval = math.max(0.025, interval / mult)
-	end
-	return { mode = mode, class = class, semi = semi, melee = melee, id = tostring(w.Id or ""), interval = interval }
+	interval = math.clamp(interval, 0.018, 1)
+	return { mode = mode, class = class, semi = semi, melee = melee, id = id, interval = interval }
 end
 GAME_HOOKS.getWeaponFireInfo = getWeaponFireInfo
 
@@ -4760,11 +4864,9 @@ end
 local function applyWeaponMods()
 	local semiFeat = FEATURES and FEATURES["Semi to Full Auto"]
 	local rapidFeat = FEATURES and FEATURES["Rapid Fire"]
-	local instantFeat = FEATURES and FEATURES["Instant Reload"]
 	local silentFeat = FEATURES and FEATURES["Silent Aim"]
-	local semiOn = (semiFeat and semiFeat.active) or (instantFeat and instantFeat.active) or false
+	local semiOn = (semiFeat and semiFeat.active) or false
 	local rapidOn = rapidFeat and rapidFeat.active or false
-	local instantOn = instantFeat and instantFeat.active or false
 	local silentOn = silentFeat and silentFeat.active or false
 	-- Silent Aim carries built-in instant/fast-hit convergence: zero spread/recoil
 	-- and a faster capped fire interval so bullets land immediately on target.
@@ -4817,11 +4919,8 @@ local function applyWeaponMods()
 					local want = math.max(STATE.origStatIntervals[stat] * 0.35, STATE.origStatIntervals[stat] / mult)
 					if math.abs(stat.FireInterval - want) > 1e-5 then stat.FireInterval = want end
 				end
-				if type(stat.ReloadTime) == "number" then
-					if STATE.origStatReloadTimes[stat] == nil then STATE.origStatReloadTimes[stat] = stat.ReloadTime end
-					local want = instantOn and 0.00001 or STATE.origStatReloadTimes[stat]
-					if math.abs(stat.ReloadTime - want) > 1e-6 then stat.ReloadTime = want end
-				end
+				-- Never touch ReloadTime here: the server keeps the real reload timer,
+				-- so shrinking it client-side only desyncs the mag and causes rejected shots.
 				-- Zero spread/recoil on rapid/silent/insta so bullets stay on the
 				-- authoritative hitsArray direction and don't cause invalid hits.
 				local noSpreadOn = FEATURES and FEATURES["No Spread"] and FEATURES["No Spread"].active or false
@@ -4868,12 +4967,10 @@ local function equippedIsFullAuto()
 end
 STATE.equippedIsFullAuto = equippedIsFullAuto
 
--- Instant Reload / Instant Swap / Shoot Mid Reload:
--- Reach the client reload-lock upvalue (u79) shared by WeaponController.step and .Reload.
--- No global hook is used; originals are simply zeroed when Instant Reload is active.
-local lastReloadCancelAt = 0
+-- Reach the game's own WeaponController fire closure (real LocalShot/sound/ammo/server
+-- path) plus its Store/Audio handles. No global reload lock or ReloadTime patching.
 local function getReloadController()
-	if STATE.reloadController then return STATE.reloadController end
+	if STATE.reloadController and STATE.reloadController.fireFn then return STATE.reloadController end
 	local ok, ctrl = pcall(function()
 		local wcScript = LocalPlayer.PlayerScripts.Client.Controllers:FindFirstChild("WeaponController")
 		local wc = require(wcScript)
@@ -4885,6 +4982,7 @@ local function getReloadController()
 		if type(reload) ~= "function" then return nil end
 		local lockIdx
 		local reloadApi
+		local fireFn
 		for i = 1, info.nups do
 			local v = debug.getupvalue(step, i)
 			if type(v) == "number" then
@@ -4893,6 +4991,20 @@ local function getReloadController()
 				local shared = debug.getupvalue(reload, 2)
 				pcall(function() debug.setupvalue(step, i, prev) end)
 				if shared == 98765.5 then lockIdx = i break end
+			end
+		end
+		for i = 1, info.nups do
+			local v = debug.getupvalue(step, i)
+			if type(v) == "function" then
+				local okc, cs = pcall(debug.getconstants, v)
+				if okc and type(cs) == "table" then
+					local hasWeapon, hasInTest = false, false
+					for _, c in ipairs(cs) do
+						if c == "Weapon" then hasWeapon = true
+						elseif c == "InTestRange" then hasInTest = true end
+					end
+					if hasWeapon and hasInTest then fireFn = v break end
+				end
 			end
 		end
 		for i = 1, info.nups do
@@ -4910,6 +5022,7 @@ local function getReloadController()
 			reloadCancel = GAME_HOOKS.reloadCancelRemote,
 			wc = wc,
 			reloadApi = reloadApi,
+			fireFn = fireFn,
 		}
 	end)
 	if ok and ctrl then STATE.reloadController = ctrl end
@@ -4948,17 +5061,6 @@ STATE.refillMag = function(force)
 		ctrl.store.Set("Ammo", { Mag = ammo.Max, Reserve = ammo.Reserve, Max = ammo.Max })
 	end
 	return false
-end
-
-STATE.clearReloadLock = function(forceRefill)
-	local ctrl = getReloadController()
-	if not ctrl then return false end
-	pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
-	pcall(function() if ctrl.store and type(ctrl.store.Set) == "function" then ctrl.store.Set("Reloading", nil) end end)
-	pcall(function() if ctrl.audio and type(ctrl.audio.CancelReload) == "function" then ctrl.audio:CancelReload() end end)
-	STATE.refillMag(forceRefill)
-	-- NEVER fire ReloadCancel here: the server reload is what refills the magazine.
-	return true
 end
 
 registerCleanup(RunService.RenderStepped:Connect(function()
@@ -5278,10 +5380,6 @@ registerFeature("Silent Aim", {
 	name = "Silent Aim", section = combatLeft, icon = ICON.silent,
 	mode = "Toggle",
 	apply = function(on)
-		if not on and triggerHeld then
-			pcall(STATE.mouse1releaseSafe)
-			triggerHeld = false
-		end
 		applyWeaponMods()
 	end,
 	tick = function(dt, f)
@@ -5289,91 +5387,22 @@ registerFeature("Silent Aim", {
 	end,
 })
 
-local function updateWeaponFire(wantHold, fire)
-	local now = os.clock()
-	if STATE.fireReleaseAt and now >= STATE.fireReleaseAt then
-		if triggerHeld then
-			pcall(STATE.mouse1releaseSafe)
-			triggerHeld = false
-		end
-		STATE.fireReleaseAt = nil
-	end
-	if not wantHold then
-		if triggerHeld then
-			pcall(STATE.mouse1releaseSafe)
-			triggerHeld = false
-		end
-		STATE.triggerSemiArmed = true
-		return
-	end
-	if fire.semi then
-		if not STATE.triggerSemiArmed then return end
-		if now - (STATE.triggerShotAt or 0) < fire.interval + 0.03 then return end
-		STATE.triggerSemiArmed = false
-		STATE.triggerShotAt = now
-		pcall(STATE.mouse1pressSafe)
-		triggerHeld = true
-		STATE.fireReleaseAt = now + 0.035
-	else
-		if not triggerHeld then
-			pcall(STATE.mouse1pressSafe)
-			triggerHeld = true
-		end
-	end
+-- Triggerbot / Auto Fire drive the game's own WeaponController fire closure so
+-- every shot plays LocalShot audio + muzzle flash, decrements the real magazine
+-- and goes through the same server validation as a manual shot. The old
+-- synthetic-mouse/direct-remote fallback was silent, skipped LocalShot and
+-- dumped magazines at nothing whenever no real target was acquired.
+local function nativeFire()
+	local ctrl = getReloadController()
+	local fn = ctrl and ctrl.fireFn
+	if type(fn) ~= "function" then return false end
+	local ok, err = pcall(fn)
+	STATE.lastNativeFire = { ok = ok, err = ok and nil or tostring(err), t = os.clock() }
+	return ok
 end
+STATE.nativeFire = nativeFire
 
-local function fireInputRegistered()
-	if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return true end
-	local store = GAME_HOOKS.clientStore
-	if store then
-		local ok, firing = pcall(function() return store.Get("Firing") end)
-		if ok and firing == true then return true end
-	end
-	return false
-end
-
--- Fallback when synthetic mouse1 is swallowed (unfocused window / input blocked):
--- send the authoritative Fire remote with a server-valid hitsArray so Auto Fire /
--- Triggerbot still shoot and deal damage at the same real part center as Silent Aim.
-local lastDirectFireAt = 0
-local function directFireAtTarget(fire)
-	local cam = getCamera()
-	local weaponId = GAME_HOOKS.getEquippedWeaponId()
-	if not cam or not weaponId or not GAME_HOOKS.fireRemote then return false end
-	local now = os.clock()
-	local gate = math.max(0.06, (fire and fire.interval or 0.12) * 0.9)
-	if now - lastDirectFireAt < gate then return false end
-	local origin = cam.CFrame.Position
-	local mp = UserInputService:GetMouseLocation()
-	local best = STATE.smartSilentTarget(mp) or nearestTarget(mp, OPTS.fovRadius) or currentAim
-	if best and OPTS.visibilityCheck and best.visible == false then best = nil end
-	local hits
-	if best and best.part and best.part.Parent then
-		local delta = best.part.Position - origin
-		if delta.Magnitude > 0.01 then
-			local surf = serverHitPoint(best.part, origin, delta.Unit) or best.part.Position
-			hits = { { Direction = delta.Unit, Hit = best.part, Position = surf } }
-		end
-	end
-	if not hits then
-		local dir = cam:ViewportPointToRay(mp.X, mp.Y).Direction
-		hits = { { Direction = dir, Hit = nil, Position = origin + dir * 500 } }
-	end
-	lastDirectFireAt = now
-	pcall(function()
-		GAME_HOOKS.fireRemote:FireServer(weaponId, origin, hits, { Sliding = false, Airborne = false })
-	end)
-	return true
-end
-STATE.directFireAtTarget = directFireAtTarget
-
-shouldSilentFire = function()
-	local silent = FEATURES["Silent Aim"]
-	local trig = FEATURES["Triggerbot"]
-	local auto = FEATURES["Auto Shoot"]
-	if not silent or not silent.active or not currentAim then return false end
-	return (trig and trig.active) or (auto and auto.active) or false
-end
+shouldSilentFire = function() return false end
 
 local HBE_PARTS = { "Head", "HumanoidRootPart", "UpperTorso", "Torso" }
 local HBE_BONE_OPTIONS = { "Head", "HumanoidRootPart", "Head + HumanoidRootPart", "Head + Torso", "Torso", "All Parts" }
@@ -5412,7 +5441,7 @@ local function crosshairOnTarget(cam, mp)
 		local model = hit.Instance:FindFirstAncestorOfClass("Model")
 		local hum = model and model:FindFirstChildOfClass("Humanoid")
 		local plr = model and Players:GetPlayerFromCharacter(model)
-		if plr and not isFriendly(plr) and hum and hum.Health > 0 then
+		if plr and hum and hum.Health > 0 and isCombatTarget(plr, model) then
 			STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = true
 			return true
 		end
@@ -5423,7 +5452,7 @@ local function crosshairOnTarget(cam, mp)
 		return false
 	end
 	local include = {}
-	for _, t in ipairs(getTargetChars(false)) do
+	for _, t in ipairs(getTargetChars(false, true)) do
 		for _, entry in ipairs(hbePartsFor(t)) do table.insert(include, entry.part) end
 	end
 	if #include == 0 then return false end
@@ -5440,7 +5469,7 @@ local function crosshairOnTarget(cam, mp)
 	local studs = tonumber(OPTS.hitboxExpand) or 0
 	local cam = getCamera()
 	if cam and studs > 0 then
-		for _, t in ipairs(getTargetChars(false)) do
+		for _, t in ipairs(getTargetChars(false, true)) do
 			for _, entry in ipairs(hbePartsFor(t)) do
 				local p = entry.part
 				local size = p.Size
@@ -5499,33 +5528,22 @@ end))
 -- Triggerbot and Auto Fire are the exact same feature, with separate
 -- toggles/binds so they can be bound to two different keys.
 local function triggerbotApply(on)
-	if not on then
-		if triggerHeld then pcall(STATE.mouse1releaseSafe); triggerHeld = false end
-		STATE.triggerReleaseAt = nil
-		STATE.triggerSemiArmed = true
-	end
+	STATE.triggerReleaseAt = nil
+	STATE.triggerSemiArmed = true
 end
 local function triggerbotTick(dt, f)
 	local c = getCamera()
-	if not c or STATE.silentFireActive then return end
+	if not c then return end
 	local fire = GAME_HOOKS.getWeaponFireInfo()
-	if fire.melee then updateWeaponFire(false, fire); return end
-	local now = os.clock() * 1000
-	if not triggerHeld and fire.semi then STATE.triggerSemiArmed = true end
-	if STATE.triggerReleaseAt and os.clock() >= STATE.triggerReleaseAt then
-		STATE.triggerReleaseAt = nil
-		updateWeaponFire(false, fire)
-	end
-	-- Smart Triggerbot / Auto Fire: fire whenever Silent Aim has a hittable
-	-- extended hitbox inside FOV (visible, or any FOV target when Only Visible
-	-- is off), not only when the raw crosshair lands on an unexpanded part.
+	if fire.melee then return end
 	local mp = UserInputService:GetMouseLocation()
 	local aim = STATE.smartSilentTarget(mp)
-	local hittable = aim and (aim.visible or not OPTS.visibilityCheck) or false
-	if not hittable and not crosshairOnTarget(c, mp) then
-		updateWeaponFire(false, fire)
-		return
-	end
+	-- Only fire when there is something the shot can actually reach: a target
+	-- with clear line of sight inside the FOV circle, or an HBE box under the
+	-- crosshair. Hidden/behind-wall targets no longer drain the magazine.
+	local hittable = (aim and aim.visible == true) or crosshairOnTarget(c, mp)
+	if not hittable then return end
+	local now = os.clock() * 1000
 	local trigDelay = OPTS.triggerDelay or 45
 	if fire.semi then trigDelay = math.max(trigDelay, fire.interval * 1000 + 20) end
 	if FEATURES["Rapid Fire"] and FEATURES["Rapid Fire"].active then
@@ -5533,8 +5551,7 @@ local function triggerbotTick(dt, f)
 	end
 	if now - lastTrigger < trigDelay then return end
 	lastTrigger = now
-	updateWeaponFire(true, fire)
-	if not fireInputRegistered() then directFireAtTarget(fire) end
+	nativeFire()
 end
 
 registerFeature("Triggerbot", {
@@ -5552,28 +5569,6 @@ registerFeature("Auto Shoot", {
 	name = "Auto Fire", section = combatLeft, icon = ICON.shoot,
 	mode = "Toggle", apply = triggerbotApply, tick = triggerbotTick,
 })
-
--- Silent Aim + Triggerbot / Auto Shoot: when Silent Aim is held and a visible target
--- is inside FOV, keep firing (full-auto hold, sniper/semi spam at fire interval).
-registerCleanup(RunService.RenderStepped:Connect(function()
-	if activePanic then return end
-	local want = shouldSilentFire()
-	STATE.silentFireActive = want
-	if not want then
-		if triggerHeld then updateWeaponFire(false, GAME_HOOKS.getWeaponFireInfo()) end
-		return
-	end
-	local fire = GAME_HOOKS.getWeaponFireInfo()
-	local nowMs = os.clock() * 1000
-	local gate = fire.semi and (fire.interval * 1000 + 40) or (OPTS.triggerDelay or 45)
-	if FEATURES["Rapid Fire"] and FEATURES["Rapid Fire"].active then
-		gate = math.min(gate, math.max(25, fire.interval * 1000))
-	end
-	if nowMs - (STATE.silentFireLast or 0) < gate then return end
-	STATE.silentFireLast = nowMs
-	updateWeaponFire(true, fire)
-	if not fireInputRegistered() then directFireAtTarget(fire) end
-end))
 
 combatLeft:Slider({
 	Name = "Shoot Delay", Default = 120, Minimum = 40, Maximum = 600,
@@ -5614,42 +5609,30 @@ registerFeature("Semi to Full Auto", {
 	end,
 })
 
--- Instant Reload: ammo drains normally; only when the equipped magazine hits
--- zero do we run the game's own Reload() (ReloadTime is patched to ~0) and
--- clear the client lock so firing resumes instantly. Never refills mid-mag.
-local instantSwapLast = nil
-local instantReloadAt = 0
-registerFeature("Instant Reload", {
-	name = "Instant Reload", section = combatLeft, icon = ICON.reload,
+-- Auto Reload: ammo drains normally and the game's own server-authoritative
+-- reload starts the moment the equipped magazine hits zero. No ReloadTime
+-- patching and no client-side mag refill, so the server never rejects the
+-- magazine or desyncs from the client.
+local autoReloadAt = 0
+local autoReloadSlot = nil
+registerFeature("Auto Reload", {
+	name = "Auto Reload", section = combatLeft, icon = ICON.reload,
 	mode = "Toggle",
-	apply = function(on)
-		if not on then instantReloadAt = 0 end
-		applyWeaponMods()
-	end,
 	tick = function(dt, f)
 		if not f.active then return end
 		local ctrl = getReloadController()
 		if not ctrl or not ctrl.store or type(ctrl.store.Get) ~= "function" then return end
 		local store = ctrl.store
 		local slot = store.Get("EquippedSlot")
-		if slot ~= instantSwapLast then
-			instantSwapLast = slot
-			instantReloadAt = 0
-			-- instant gun swap: drop any stale reload lock without refilling
-			STATE.clearReloadLock(false)
-		end
 		local inv = store.Get("Inventory")
 		local pocket = type(inv) == "table" and type(inv.Pockets) == "table" and slot and inv.Pockets[slot] or nil
-		local ammo = store.Get("Ammo")
-		local mag = tonumber(type(pocket) == "table" and pocket.Mag) or tonumber(type(ammo) == "table" and ammo.Mag)
-		if mag == nil or mag > 0 then
-			instantReloadAt = 0
-			return
-		end
+		if type(pocket) ~= "table" or pocket.Kind ~= "Weapon" then autoReloadAt = 0 return end
+		local mag = tonumber(pocket.Mag)
+		if mag == nil or mag > 0 then autoReloadAt = 0 return end
 		local now = os.clock()
-		if instantReloadAt == 0 then
-			instantReloadAt = now
-			-- tell the server through the game's real Reload() path
+		if autoReloadSlot ~= slot or now - autoReloadAt > 0.5 then
+			autoReloadSlot = slot
+			autoReloadAt = now
 			pcall(function()
 				if ctrl.wc and type(ctrl.wc.Reload) == "function" then
 					ctrl.wc:Reload()
@@ -5658,27 +5641,8 @@ registerFeature("Instant Reload", {
 				end
 			end)
 		end
-		if now - instantReloadAt > 0.12 then
-			-- ReloadTime patch should finish it in a frame or two; fallback
-			-- clears the client lock and tops the magazine so firing resumes.
-			STATE.clearReloadLock(true)
-			instantReloadAt = 0
-		end
 	end,
 })
-
--- R works even when the menu is open: call the game's own Reload() (which fires Reload
--- to the server), then immediately clear the client lock + refill the magazine.
-registerCleanup(UserInputService.InputBegan:Connect(function(input, gpe)
-	if gpe or input.KeyCode ~= Enum.KeyCode.R then return end
-	local feat = FEATURES["Instant Reload"]
-	if not feat or not feat.active then return end
-	local ctrl = require(LocalPlayer.PlayerScripts.Client.Controllers.WeaponController)
-	if type(ctrl) == "table" and type(ctrl.Reload) == "function" then
-		pcall(function() ctrl:Reload() end)
-	end
-	STATE.clearReloadLock(true)
-end))
 
 registerFeature("Auto Kill", {
 	name = "Auto Kill", section = combatLeft, icon = ICON.kill,
@@ -5928,7 +5892,7 @@ registerFeature("FOV Circle", {
 		local vp = getCamera() and getCamera().ViewportSize or Vector2.new(1000, 600)
 		local screenR = math.min(vp.X, vp.Y) * 0.46
 		local r = OPTS.fovRadius or 120
-		-- Full radius: at 360Ã‚Â° FOV the circle extends past the screen edges on purpose.
+		-- Full radius: at 360Â° FOV the circle extends past the screen edges on purpose.
 		circle.Position = Vector2.new(mp.X, mp.Y)
 		circle.Radius = r
 		circle.Color = pal.box
@@ -5940,7 +5904,7 @@ registerFeature("FOV Circle", {
 			local pxPerDeg = vp.X / math.max(30, getCamera().FieldOfView)
 			local deg = math.min(360, math.floor(r / pxPerDeg + 0.5))
 			if r >= 8000 then deg = 360 end
-			label.Text = r > screenR and ("FOV " .. deg .. "Ã‚Â° (360Ã‚Â° behind included)") or ("FOV " .. deg .. "Ã‚Â°")
+			label.Text = r > screenR and ("FOV " .. deg .. "Â° (360Â° behind included)") or ("FOV " .. deg .. "Â°")
 			label.Position = Vector2.new(vp.X * 0.5, 26)
 			label.Color = pal.box
 			label.Size = 14
@@ -7783,10 +7747,12 @@ local function killAllVolley()
 			end
 		end)
 	end
+	STATE.internalFire = true
 	pcall(function()
 		GAME_HOOKS.fireRemote:FireServer(weaponId, origin, hits,
 			{ Sliding = false, Airborne = false })
 	end)
+	STATE.internalFire = false
 	return #targets
 end
 
@@ -8483,6 +8449,10 @@ registerFeature("Instant Interact", {
 		end
 	end,
 	tick = function(dt, f)
+		-- Throttled: scanning all of Workspace every frame caused huge frame drops.
+		local now = os.clock()
+		if now - (STATE.lastPromptScan or 0) < 0.5 then return end
+		STATE.lastPromptScan = now
 		for _, p in ipairs(Workspace:GetDescendants()) do
 			if p:IsA("ProximityPrompt") and p.HoldDuration > 0 then
 				saveOriginal(p, "HoldDuration")
@@ -9118,48 +9088,45 @@ STATE.smartSilentTarget = function(mp)
 	local hbeOn = FEATURES["Hitbox Expander (HBE)"] and FEATURES["Hitbox Expander (HBE)"].active
 	local effStuds = hbeOn and studs or 0
 	local maxDist = OPTS.aimMaxDist or 20000
-	local pxPerDeg = cam.ViewportSize.X / math.max(30, cam.FieldOfView)
+	local vpSize = cam.ViewportSize
+	local pxPerDeg = vpSize.X / math.max(30, cam.FieldOfView)
+	local pxScale = (vpSize.Y * 0.5) / math.tan(math.rad(math.clamp(cam.FieldOfView, 20, 120) * 0.5))
 	local look = cam.CFrame.LookVector
 	local camPos = cam.CFrame.Position
 	local best, bestScore, hidden, hiddenScore = nil, math.huge, nil, math.huge
-	for _, t in ipairs(getTargetChars(false)) do
-		-- Consider the chosen aim bone plus every HBE-expanded bone so Triggerbot /
-		-- Auto Fire reacts to ANY visible expanded hitbox in FOV.
-		local candidates = { getAimPart(t, OPTS.aimBone) }
+	for _, t in ipairs(getTargetChars(false, true)) do
+		-- Chosen aim bone + every HBE-expanded bone (deduped: Head was projected twice).
+		local seen, candidates = {}, {}
+		local aimPart = getAimPart(t, OPTS.aimBone)
+		if aimPart then candidates[1] = aimPart; seen[aimPart] = true end
 		if effStuds > 0 then
-			for _, entry in ipairs(hbePartsFor(t)) do table.insert(candidates, entry.part) end
+			for _, entry in ipairs(hbePartsFor(t)) do
+				local p = entry.part
+				if p and not seen[p] then seen[p] = true; candidates[#candidates + 1] = p end
+			end
 		end
 		for _, part in ipairs(candidates) do
 			if part and part.Parent then
 				local toPart = part.Position - camPos
-				if toPart.Magnitude > 0.01 and toPart.Magnitude <= maxDist then
+				local dist = toPart.Magnitude
+				if dist > 0.01 and dist <= maxDist then
 					local vp, inFront = cam:WorldToViewportPoint(part.Position)
 					local centerScore
 					if inFront then
-						centerScore = Vector2.new(vp.X - mp.X, vp.Y - mp.Y).Magnitude
+						local dx, dy = vp.X - mp.X, vp.Y - mp.Y
+						centerScore = math.sqrt(dx * dx + dy * dy)
 					else
 						centerScore = math.deg(math.acos(math.clamp(look:Dot(toPart.Unit), -1, 1))) * pxPerDeg
 					end
 					local score = centerScore
+					-- Approximate the projected size of the expanded box: a big HBE
+					-- centered just outside the ring still counts as inside it.
 					if effStuds > 0 and inFront then
-						local size = getHbeBaseSize(part) + Vector3.new(effStuds, effStuds, effStuds)
-						local cf = part.CFrame
-						local hx, hy, hz = size.X * 0.5, size.Y * 0.5, size.Z * 0.5
-						local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
-						for sx = -1, 1, 2 do
-							for sy = -1, 1, 2 do
-								for sz = -1, 1, 2 do
-									local cvp = cam:WorldToViewportPoint(cf * Vector3.new(sx * hx, sy * hy, sz * hz))
-									if cvp.X < minX then minX = cvp.X end
-									if cvp.Y < minY then minY = cvp.Y end
-									if cvp.X > maxX then maxX = cvp.X end
-									if cvp.Y > maxY then maxY = cvp.Y end
-								end
-							end
+						local base = getHbeBaseSize(part)
+						local radPx = (math.max(base.X, base.Y, base.Z) * 0.5 + effStuds * 0.5) / math.max(1, dist) * pxScale
+						if centerScore <= fov + radPx then
+							score = math.max(0, centerScore - radPx)
 						end
-						local dx = math.max(minX - mp.X, 0, mp.X - maxX)
-						local dy = math.max(minY - mp.Y, 0, mp.Y - maxY)
-						score = math.min(score, Vector2.new(dx, dy).Magnitude)
 					end
 					if score <= fov then
 						local vis = raycastVisible(camPos, part.Position, t.char)
@@ -9167,12 +9134,15 @@ STATE.smartSilentTarget = function(mp)
 							local nearPos = part.Position + (camPos - part.Position).Unit * (effStuds * 0.5)
 							vis = raycastVisible(camPos, nearPos, t.char)
 						end
-						local rec = { target = t, part = part, screenDist = score, worldPos = part.Position, visible = vis }
 						if vis then
-							local weighted = score + toPart.Magnitude * 0.0005
-							if weighted < bestScore then bestScore = weighted; best = rec end
+							local weighted = score + dist * 0.0005
+							if weighted < bestScore then
+								bestScore = weighted
+								best = { target = t, part = part, screenDist = score, worldPos = part.Position, visible = true }
+							end
 						elseif not OPTS.visibilityCheck and score < hiddenScore then
-							hiddenScore = score; hidden = rec
+							hiddenScore = score
+							hidden = { target = t, part = part, screenDist = score, worldPos = part.Position, visible = false }
 						end
 					end
 				end
@@ -9216,15 +9186,19 @@ do
 						})
 						if #STATE.fireDiag > 12 then table.remove(STATE.fireDiag, 1) end
 					end
-					if not checkcaller() and (silent or insta or wall or magic or manip) and typeof(args[2]) == "Vector3" and hitsArray then
+					if STATE.internalFire then
+						return orig(self, table.unpack(args, 1, #args))
+					end
+					if (silent or insta or wall or magic or manip) and typeof(args[2]) == "Vector3" and hitsArray then
 						local origin = args[2]
 						local mp = UserInputService:GetMouseLocation()
 						local best = STATE.smartSilentTarget(mp)
-						if best and OPTS.visibilityCheck and not best.visible and not wall then best = nil end
-						if not best then best = nearestTarget(mp, OPTS.fovRadius) end
-						if not best and currentAim then
+						if not best and currentAim and currentAim.part and currentAim.part.Parent then
 							best = currentAim
 						end
+						-- Never redirect a shot onto a target the bullet cannot reach.
+						if best and not best.visible and not wall and not magic then best = nil end
+						if not best and (wall or magic) then best = nearestTarget(mp, OPTS.fovRadius) end
 						local target = best and best.part
 						if magic and OPTS.backtrack and FEATURES["Backtrack"] and FEATURES["Backtrack"].active then
 							for _, list in pairs(backtrackHistory) do
@@ -9242,40 +9216,48 @@ do
 							if delta.Magnitude > 0.01 then
 								local dir = delta.Unit
 								local surf = serverHitPoint(target, origin, dir) or aimPoint
-								-- Every pellet converges on the same authoritative surface point.
-								for i = 1, #hitsArray do
-									local entry = type(hitsArray[i]) == "table" and hitsArray[i] or {}
-									entry.Direction = dir
-									entry.Hit = target
-									entry.Position = surf
-									hitsArray[i] = entry
-								end
-								if #hitsArray == 0 then
-									hitsArray[1] = { Direction = dir, Hit = target, Position = surf }
-								end
-								STATE.fireHookRewrites = (STATE.fireHookRewrites or 0) + 1
-								if STATE.fireDiag and #STATE.fireDiag > 0 then
-									local d = STATE.fireDiag[#STATE.fireDiag]
-									local c = getCamera()
-									d.rewritten = {
-										target = target.Name, pos = {surf.X, surf.Y, surf.Z},
-										dir = {dir.X, dir.Y, dir.Z},
-										angleDeg = c and math.deg(math.acos(math.clamp(dir:Dot(c.CFrame.LookVector), -1, 1))) or nil,
-										bestVis = best and best.visible, bestTarget = best and best.target and best.target.Name,
-									}
-								end
-								if manip then
-									local best2 = nearestTarget(mp, OPTS.fovRadius)
-									if best2 and best2.target then
-										local extra = getAimPart(best2.target, OPTS.magicPart or "Head")
-										local d2 = extra.Position - origin
-										if d2.Magnitude > 0.01 then
-											local surf2 = serverHitPoint(extra, origin, d2.Unit) or extra.Position
-											table.insert(hitsArray, { Direction = d2.Unit, Hit = extra, Position = surf2 })
+								-- Never rewrite onto a part the bullet cannot actually reach
+								-- from the firing origin unless Wallbang/Magic is enabled.
+								if wall or magic or raycastVisible(origin, surf, target.Parent) then
+									-- Every pellet converges on the same authoritative surface point.
+									for i = 1, #hitsArray do
+										local entry = type(hitsArray[i]) == "table" and hitsArray[i] or {}
+										entry.Direction = dir
+										entry.Hit = target
+										entry.Position = surf
+										hitsArray[i] = entry
+									end
+									if #hitsArray == 0 then
+										hitsArray[1] = { Direction = dir, Hit = target, Position = surf }
+									end
+									STATE.fireHookRewrites = (STATE.fireHookRewrites or 0) + 1
+									if STATE.fireDiag and #STATE.fireDiag > 0 then
+										local d = STATE.fireDiag[#STATE.fireDiag]
+										local camNow = workspace.CurrentCamera
+										local look = camNow and camNow.CFrame.LookVector
+										local dot = look and (dir.X * look.X + dir.Y * look.Y + dir.Z * look.Z) or 0
+										pcall(function()
+											d.rewritten = {
+												target = target.Name, pos = {surf.X, surf.Y, surf.Z},
+												dir = {dir.X, dir.Y, dir.Z},
+												angleDeg = look and math.deg(math.acos(math.clamp(dot, -1, 1))) or nil,
+												bestVis = best and best.visible, bestTarget = best and best.target and best.target.Name,
+											}
+										end)
+									end
+									if manip then
+										local best2 = nearestTarget(mp, OPTS.fovRadius)
+										if best2 and best2.target then
+											local extra = getAimPart(best2.target, OPTS.magicPart or "Head")
+											local d2 = extra.Position - origin
+											if d2.Magnitude > 0.01 then
+												local surf2 = serverHitPoint(extra, origin, d2.Unit) or extra.Position
+												table.insert(hitsArray, { Direction = d2.Unit, Hit = extra, Position = surf2 })
+											end
 										end
 									end
+									args[3] = hitsArray
 								end
-								args[3] = hitsArray
 							end
 						end
 					end
@@ -9314,9 +9296,11 @@ wrapFeature("Kill Aura / Reach", nil, function()
 			local part = getAimPart(t, "Head")
 			local dir = part.Position - origin
 			if dir.Magnitude > 0.01 then
+				STATE.internalFire = true
 				pcall(function()
 					fireRemote:FireServer(weaponId, origin, { { Direction = dir.Unit, Hit = part, Position = part.Position } }, { Sliding = false, Airborne = false })
 				end)
+				STATE.internalFire = false
 			end
 			break
 		end
