@@ -1285,8 +1285,8 @@ end
 local refreshCustomControls
 
 local function applyMenuSize()
-	appearance.width = math.clamp(math.floor(appearance.width + 0.5), 560, 1200)
-	appearance.height = math.clamp(math.floor(appearance.height + 0.5), 420, 950)
+	appearance.width = math.clamp(math.floor((tonumber(appearance.width) or DEFAULT_W) + 0.5), 640, 1200)
+	appearance.height = math.clamp(math.floor((tonumber(appearance.height) or DEFAULT_H) + 0.5), 480, 950)
 	if STATE.lastMenuScale ~= appearance.scale then
 		STATE.lastMenuScale = appearance.scale
 		pcall(function() Window:SetScale(appearance.scale / 100) end)
