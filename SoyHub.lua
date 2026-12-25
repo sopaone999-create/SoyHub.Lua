@@ -5291,29 +5291,49 @@ function STATE.isReloadingActive(ctrl)
 end
 
 -- Cancel a reload on BOTH sides so the next shot is accepted by the server.
--- Never called with an empty magazine for the active slot: the server rejects
--- fire while its reload is running, so we only do this when bullets remain or
--- when we are switching to another loaded weapon.
-function STATE.cancelReloadForFire(ctrl, keepUntil)
+-- Returns TRUE only when it is safe to fire (the server acked with Ammo or the
+-- short fallback elapsed). While the cancel is in flight the local fire lock is
+-- KEPT engaged (now + 0.16s) so Triggerbot / manual fire can NEVER decrement the
+-- client magazine for shots the server still rejects (silent shots / mag drain).
+-- Never called with an empty magazine: the server rejects fire during reload;
+-- empty magazines are handled by switching to a loaded backup weapon instead.
+function STATE.cancelReloadForFire(ctrl)
 	ctrl = ctrl or getReloadController()
-	if not ctrl or not ctrl.store then return false end
+	if not ctrl or not ctrl.store or type(ctrl.store.Get) ~= "function" then return false end
+	local now = os.clock()
+	local pendingAt = STATE.reloadCancelPendingAt
+	if pendingAt then
+		local slot = tostring(ctrl.store.Get("EquippedSlot") or "")
+		local ack = (STATE.lastAmmoPushAt or 0) >= pendingAt
+			and (STATE.lastAmmoPushSlot == nil or STATE.lastAmmoPushSlot == slot or STATE.lastAmmoPushSlot == "nil")
+		if ack or now - pendingAt >= 0.16 then
+			STATE.reloadCancelPendingAt = nil
+			pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
+			pcall(function() ctrl.store.Set("Reloading", nil) end)
+			return true
+		end
+		return false
+	end
 	if not STATE.isReloadingActive(ctrl) then
 		-- Still make sure no stale client lock lingers.
 		pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
-		return false
+		return true
 	end
-	local now = os.clock()
+	STATE.reloadCancelPendingAt = now
 	if ctrl.cancelStampIdx then
+		-- Ignore a stale server ReloadStart for the next 0.6s (game's own guard).
 		pcall(function() debug.setupvalue(ctrl.step, ctrl.cancelStampIdx, now) end)
 	end
-	pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, 0) end)
+	-- Keep a short local lock instead of clearing it immediately: local fire()
+	-- refuses shots until the server ack arrives, so mag never drains silently.
+	pcall(function() debug.setupvalue(ctrl.step, ctrl.lockIdx, now + 0.16) end)
 	pcall(function() if ctrl.reloadCancel then ctrl.reloadCancel:FireServer() end end)
 	pcall(function() ctrl.store.Set("Reloading", nil) end)
 	pcall(function()
 		if ctrl.audio and type(ctrl.audio.CancelReload) == "function" then ctrl.audio:CancelReload() end
 	end)
 	STATE.autoReloadCancelCount = (STATE.autoReloadCancelCount or 0) + 1
-	return true
+	return false
 end
 
 function STATE.findBackupWeaponSlot(ctrl, currentSlot)
