@@ -4795,6 +4795,23 @@ GAME_HOOKS.getWeaponCfg = getWeaponCfg
 
 -- ROB RUNNER weapon modes (all 27 configs): Auto=17, Semi=7, Bolt=2, Pump=1.
 -- Detect from live config Mode/Class so new guns and names work automatically.
+-- Equipped weapon range (cached briefly). Silent Aim only acquires targets that
+-- the server can actually register a hit on; far-away players beyond weapon range
+-- were being aimed at and fired at uselessly, flooding Fire remotes with rejects.
+function equippedWeaponRange()
+	local id = type(GAME_HOOKS.getEquippedWeaponId) == "function" and GAME_HOOKS.getEquippedWeaponId() or nil
+	local now = os.clock()
+	local c = STATE.weaponRangeCache
+	if c and c.id == id and now - c.t < 0.5 then return c.range end
+	local range = 700
+	if id and type(GAME_HOOKS.weaponStatFor) == "function" then
+		local stat = GAME_HOOKS.weaponStatFor(id)
+		if type(stat) == "table" and tonumber(stat.Range) then range = tonumber(stat.Range) end
+	end
+	STATE.weaponRangeCache = { id = id, range = range, t = now }
+	return range
+end
+
 function getWeaponFireInfo()
 	local w = getWeaponCfg()
 	if not w then return { mode = "Auto", class = "Unknown", semi = false, melee = false, id = "", interval = 0.12 } end
@@ -4916,7 +4933,8 @@ local function applyWeaponMods()
 				if type(stat.FireInterval) == "number" then
 					if STATE.origStatIntervals[stat] == nil then STATE.origStatIntervals[stat] = stat.FireInterval end
 					-- Full rapid speed: 1/mult of native, floored at 35% native.
-					local want = math.max(STATE.origStatIntervals[stat] * 0.35, STATE.origStatIntervals[stat] / mult)
+					-- Hard floor 0.03s (~33 rps) so 4x Rapid Fire can't flood the server at 50+ remotes/s.
+					local want = math.max(STATE.origStatIntervals[stat] * 0.35, STATE.origStatIntervals[stat] / mult, 0.03)
 					if math.abs(stat.FireInterval - want) > 1e-5 then stat.FireInterval = want end
 				end
 				-- Never touch ReloadTime here: the server keeps the real reload timer,
@@ -9087,7 +9105,7 @@ STATE.smartSilentTarget = function(mp)
 	local studs = tonumber(OPTS.hitboxExpand) or 0
 	local hbeOn = FEATURES["Hitbox Expander (HBE)"] and FEATURES["Hitbox Expander (HBE)"].active
 	local effStuds = hbeOn and studs or 0
-	local maxDist = OPTS.aimMaxDist or 20000
+	local maxDist = math.min(tonumber(OPTS.aimMaxDist) or 20000, (equippedWeaponRange() or 700) + 25)
 	local vpSize = cam.ViewportSize
 	local pxPerDeg = vpSize.X / math.max(30, cam.FieldOfView)
 	local pxScale = (vpSize.Y * 0.5) / math.tan(math.rad(math.clamp(cam.FieldOfView, 20, 120) * 0.5))
