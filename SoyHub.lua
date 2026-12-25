@@ -34,6 +34,11 @@ local function cleanupOld()
 	end
 	if STATE.intro and STATE.intro.Parent then pcall(function() STATE.intro:Destroy() end) end
 	if STATE.styleConn then pcall(function() STATE.styleConn:Disconnect() end) end
+	if STATE.fontGuards then
+		for _, c in pairs(STATE.fontGuards) do pcall(function() c:Disconnect() end) end
+	end
+	STATE.fontGuards = nil
+	STATE.espBodyCache = nil
 	if STATE.styleLoop then pcall(function() STATE.styleLoop:Disconnect() end) end
 	if STATE.bgLoop then pcall(function() STATE.bgLoop:Disconnect() end) end
 	if STATE.ambientLoop then pcall(function() STATE.ambientLoop:Disconnect() end) end
@@ -6488,9 +6493,29 @@ function setDraw(d, props)
 	d.Visible = true
 end
 
+-- Cache of each character's visible body parts (used for wardrobe-aware ESP
+-- bounds). Scanning char:GetDescendants() every frame for every player was the
+-- single heaviest ESP cost; membership rarely changes, positions stay live.
+STATE.espBodyCache = STATE.espBodyCache or setmetatable({}, { __mode = "k" })
+local function espBodyParts(char, rootPos)
+	local now = os.clock()
+	local entry = STATE.espBodyCache[char]
+	if entry and now - entry.t < 1.0 then return entry.parts end
+	local parts = {}
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and part.Transparency < 0.9 and not GEAR_EXCLUDE[part.Name] then
+			if (part.Position - rootPos).Magnitude <= 5.5 then
+				parts[#parts + 1] = part
+			end
+		end
+	end
+	STATE.espBodyCache[char] = { parts = parts, t = now }
+	return parts
+end
+
 function updateEsp()
 	local now = os.clock()
-	if now - espLast < 0.004 then return end
+	if now - espLast < 0.028 then return end
 	espLast = now
 	local c = getCamera()
 	if not c then return end
@@ -6525,19 +6550,15 @@ function updateEsp()
 					local minX, minY = math.min(topVp.X, botVp.X) - 6, math.min(topVp.Y, botVp.Y) - 5
 					local maxX, maxY = math.max(topVp.X, botVp.X) + 6, math.max(topVp.Y, botVp.Y) + 5
 					local rootPos = root.Position
-					for _, part in ipairs(t.char:GetDescendants()) do
-						if part:IsA("BasePart") and part.Transparency < 0.9 and not GEAR_EXCLUDE[part.Name] then
-							if (part.Position - rootPos).Magnitude <= 5 then
-								local vp, onScreen = c:WorldToViewportPoint(part.Position)
-								if onScreen and vp.Z > 0 then
-									local partDist = math.max(1, (c.CFrame.Position - part.Position).Magnitude)
-									local pad = math.clamp(part.Size.Magnitude * 40 / partDist, 1, 8)
-									if vp.X - pad < minX then minX = vp.X - pad end
-									if vp.X + pad > maxX then maxX = vp.X + pad end
-									if vp.Y - pad < minY then minY = vp.Y - pad end
-									if vp.Y + pad > maxY then maxY = vp.Y + pad end
-								end
-							end
+					for _, part in ipairs(espBodyParts(t.char, rootPos)) do
+						local vp, onScreen = c:WorldToViewportPoint(part.Position)
+						if onScreen and vp.Z > 0 then
+							local partDist = math.max(1, (c.CFrame.Position - part.Position).Magnitude)
+							local pad = math.clamp(part.Size.Magnitude * 40 / partDist, 1, 8)
+							if vp.X - pad < minX then minX = vp.X - pad end
+							if vp.X + pad > maxX then maxX = vp.X + pad end
+							if vp.Y - pad < minY then minY = vp.Y - pad end
+							if vp.Y + pad > maxY then maxY = vp.Y + pad end
 						end
 					end
 					local h = math.clamp(maxY - minY, 24, 420)
@@ -6549,7 +6570,7 @@ function updateEsp()
 					local hpRatio = math.clamp(t.hum.Health / math.max(1, t.hum.MaxHealth), 0, 1)
 					local maxDist = math.max(1, (c.CFrame.Position - headP).Magnitude)
 					local hpCol = Color3.fromRGB(255, 80, 90):Lerp(Color3.fromRGB(90, 255, 150), hpRatio)
-					local visible = isTargetVisible(t, head or root)
+					local visible = raycastVisible(c.CFrame.Position, (head or root).Position, t.char)
 					local boxColNow = visible and (OPTS.espBoxColorVisible or boxCol) or (OPTS.espBoxColorHidden or boxCol)
 					local nameColNow = visible and (OPTS.espNameColorVisible or nameCol) or (OPTS.espNameColorHidden or nameCol)
 					local skelColNow = visible and (OPTS.espSkeletonColorVisible or skelCol) or (OPTS.espSkeletonColorHidden or skelCol)
@@ -6910,7 +6931,9 @@ function updateChams()
 				table.insert(STATE.featureDrawings, hl)
 			end
 			local ratio = math.clamp(target.hum.Health / math.max(1, target.hum.MaxHealth), 0, 1)
-			local vis = isTargetVisible(target, target.head or target.root)
+			local camNow = getCamera()
+			local aimPart = target.head or target.root
+			local vis = (camNow and aimPart) and raycastVisible(camNow.CFrame.Position, aimPart.Position, target.char) or false
 			local fill, outline = computeChamColors(t, i, ratio, vis)
 			pcall(function()
 				hl.FillColor = fill
@@ -9591,8 +9614,13 @@ local function fontFor(obj)
 	end
 	return getUIFont(appearance.uiFont)
 end
+-- Weak-keyed per-object font guard map. Previously each new text object
+-- registered a cleanup closure in STATE.featureConns and never released it
+-- (transient notifications grew featureConns from ~285 to 1200+ over a session).
+STATE.fontGuards = STATE.fontGuards or setmetatable({}, { __mode = "k" })
 local function guardFont(obj)
 	if not (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox")) then return end
+	if STATE.fontGuards[obj] then return end
 	local conn = obj:GetPropertyChangedSignal("Font"):Connect(function()
 		if STATE.styleBusy then return end
 		local want = fontFor(obj)
@@ -9602,7 +9630,7 @@ local function guardFont(obj)
 			STATE.styleBusy = false
 		end
 	end)
-	registerCleanup(conn)
+	STATE.fontGuards[obj] = conn
 end
 local baseNow = getBase()
 if baseNow then
