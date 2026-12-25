@@ -6345,21 +6345,13 @@ local function defenseTick(dt, f)
 		if not reloading then STATE.defenseTarget = nil end
 		return
 	end
-	if reloading then
-		local cancelled = STATE.cancelReloadForFire(ctrl)
-		STATE.defenseCancelAt = now
-		STATE.defenseCancelSlot = tostring(slot)
-		if cancelled then
-			STATE.defenseStats.cancels = STATE.defenseStats.cancels + 1
-			defenseNote("cancel", tostring(slot))
-		end
-		-- Wait one short beat for the server to process ReloadCancel / Ack.
-		return
-	end
-	if STATE.defenseCancelSlot == tostring(slot) and STATE.defenseCancelAt then
-		local sinceCancel = now - STATE.defenseCancelAt
-		local ack = (STATE.lastAmmoPushAt or 0) > STATE.defenseCancelAt - 0.001
-		if not ack and sinceCancel < 0.045 then return end
+	if reloading or STATE.reloadCancelPendingAt then
+		-- Rounds remain: cancel cleanly. cancelReloadForFire keeps the local
+		-- fire lock until the server acks, so no silent local mag drain.
+		local ready = STATE.cancelReloadForFire(ctrl)
+		if not ready then return end
+		STATE.defenseStats.cancels = STATE.defenseStats.cancels + 1
+		defenseNote("cancel", tostring(slot))
 	end
 	if not target.part.Parent or not target.target.hum or target.target.hum.Health <= 0 then
 		STATE.defenseTargetCacheUntil = 0
