@@ -1077,18 +1077,18 @@ local function styleObject(obj, base)
 				setIfChanged(obj, "Font", getUIFont(appearance.uiFont))
 			end
 		end)
-		-- prevent ugly ellipsis/cutoff: allow wrap and no truncation
-		if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+		-- No ugly ellipsis/cutoff anywhere: keep labels clear and readable.
+		if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
 			pcall(function() obj.TextTruncate = Enum.TextTruncate.None end)
 			if obj.Name == "TabSwitcherName" then
 				obj.TextWrapped = false
 				obj.AutomaticSize = Enum.AutomaticSize.None
-			elseif obj.Name == "ToggleName" or obj.Name == "ButtonInteract" or obj.Name == "DropdownName" then
+			elseif obj.Name == "ToggleName" or obj.Name == "ButtonInteract" or obj.Name == "DropdownName"
+				or obj.Name == "SliderName" or obj.Name == "OptionName" or obj.Name == "KeybindName" then
 				setIfChanged(obj, "TextWrapped", false)
-				if obj.Name ~= "DropdownName" then setIfChanged(obj, "TextSize", 11) end
-				-- keep dropdown labels (and their selected value) clear of the 3x3 grid icon
-				pcall(function() setIfChanged(obj, "TextTruncate", Enum.TextTruncate.AtEnd) end)
-			elseif obj.Name == "LabelText" or obj.Name == "SubLabel" or obj.Name == "ParagraphBody" then
+				pcall(function() setIfChanged(obj, "TextTruncate", Enum.TextTruncate.None) end)
+			elseif obj.Name == "LabelText" or obj.Name == "SubLabel" or obj.Name == "ParagraphBody"
+				or obj.Name == "ParagraphHeader" then
 				obj.TextWrapped = true
 			end
 		end
