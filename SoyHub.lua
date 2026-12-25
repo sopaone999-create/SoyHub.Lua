@@ -1872,21 +1872,24 @@ local function applyAppearance()
 		titleFrame.AutomaticSize = Enum.AutomaticSize.None
 		titleFrame.BackgroundTransparency = 1
 		titleFrame.ClipsDescendants = false
-		-- mini straight-line Super S matching the big one, left of the title text
+		-- mini S matching the selected Logo Shop preset, left of the title text
+		local miniStyle = appearance.logoStyle or "Ribbon S"
+		if not isKnownLogoStyle(miniStyle) then miniStyle = "Ribbon S" end
+		local miniKey = "mini|" .. miniStyle .. "|" .. logoAccentKey(appearance.accent)
 		local mini = titleFrame:FindFirstChild("SoyHubMiniS")
-		if mini and mini:GetAttribute("Pattern") ~= "line6" then pcall(function() mini:Destroy() end); mini = nil end
+		if mini and mini:GetAttribute("Pattern") ~= miniKey then pcall(function() mini:Destroy() end); mini = nil end
 		if not mini then
 			mini = Instance.new("Frame")
 			mini.Name = "SoyHubMiniS"
-			mini:SetAttribute("Pattern", "line6")
+			mini:SetAttribute("Pattern", miniKey)
 			mini.BackgroundTransparency = 1
 			mini.BorderSizePixel = 0
 			mini.Position = UDim2.fromOffset(2, 13)
 			mini.Size = UDim2.fromOffset(24, 18)
 			mini.ZIndex = 1
 			mini.Parent = titleFrame
+			layoutLogoStyle(mini, 24, 18, 2.5, miniStyle, "SoyHubMiniSStroke", true)
 		end
-		layoutSuperS(mini, 24, 18, 2.5, "SoyHubMiniSStroke")
 	end
 	local titleLbl = titleFrame and titleFrame:FindFirstChild("Title")
 	local subLbl = titleFrame and titleFrame:FindFirstChild("Subtitle")
