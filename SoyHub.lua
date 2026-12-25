@@ -4573,6 +4573,42 @@ function isCombatTarget(plr, char)
 	return true
 end
 
+-- Knocked / downed players: the game sets Character attribute "Downed" = true
+-- while they are on the ground (alive with 1 HP, waiting for revive / bleed-out).
+-- AimAssist skips them, but bullets can still finish them, so the combat combo
+-- treats them as low-priority finisher targets.
+function isKnockedChar(char)
+	if not char then return false end
+	local d = char:GetAttribute("Downed")
+	if d == true then return true end
+	if type(d) == "number" then return d ~= 0 end
+	if type(d) == "string" then
+		local low = d:lower()
+		return low ~= "" and low ~= "false" and low ~= "0"
+	end
+	return d ~= nil and d ~= false
+end
+
+function isKnockedTarget(plr, char)
+	if not plr or plr == LocalPlayer then return false end
+	local c = char or plr.Character
+	if not c or not isKnockedChar(c) then return false end
+	local h = c:FindFirstChildOfClass("Humanoid")
+	local r = c:FindFirstChild("HumanoidRootPart")
+	if not h or not r or h.Health <= 0 then return false end
+	if c:GetAttribute("Dead") == true or c:GetAttribute("Corpsed") == true then return false end
+	if isFriendly(plr) then return false end
+	if hostileFn then
+		local ok, hostile = pcall(hostileFn, plr)
+		if ok and hostile == false then return false end
+	end
+	if plr:GetAttribute("Jailed") == true then return false end
+	local shieldUntil = tonumber(c:GetAttribute("ShieldUntil")) or 0
+	if shieldUntil > workspace:GetServerTimeNow() then return false end
+	if plr:GetAttribute("TutorialStep") ~= nil then return false end
+	return true
+end
+
 function getTargetChars(includeSelf, combatOnly)
 	local out = {}
 	local serverNow = combatOnly and workspace:GetServerTimeNow() or nil
@@ -4583,15 +4619,23 @@ function getTargetChars(includeSelf, combatOnly)
 			local r = c and c:FindFirstChild("HumanoidRootPart")
 			if h and r and h.Health > 0 and not isFriendly(plr) then
 				local ok = true
+				local knocked = isKnockedChar(c)
 				if combatOnly then
 					ok = isCombatTarget(plr, c)
+					if not ok then
+						ok = isKnockedTarget(plr, c)
+						knocked = ok
+					end
 					if ok and serverNow then
 						local shieldUntil = tonumber(c:GetAttribute("ShieldUntil")) or 0
 						if shieldUntil > serverNow then ok = false end
 					end
 				end
 				if ok then
-					table.insert(out, { player = plr, char = c, hum = h, root = r, head = c:FindFirstChild("Head") })
+					table.insert(out, {
+						player = plr, char = c, hum = h, root = r,
+						head = c:FindFirstChild("Head"), knocked = knocked,
+					})
 				end
 			end
 		end
@@ -4601,19 +4645,37 @@ end
 
 -- The vehicle model the local player is currently seated in (nil when on foot).
 -- The game's own WeaponController bullet raycast ignores the shooter's vehicle
--- (Humanoid.SeatPart's ancestor Model) so drive-by shots pass through the car's
--- own body/windows. Our visibility checks and Silent Aim rewrite must ignore it
--- too, otherwise every in-car shot fails its line-of-sight test and goes out
--- unrewritten (dumping the mag without hitting anyone).
+-- with the exact expression Humanoid.SeatPart:FindFirstAncestorOfClass("Model")
+-- (both in fire() and in the vehicle camera), so drive-by shots pass through
+-- the car's own body/windows. Our visibility checks, crosshair test and Silent
+-- Aim rewrite must ignore that same model too: the third-person car camera sits
+-- behind the car and its ray to a target crosses the car body, which used to
+-- mark every target "not visible" and skip the Silent Aim rewrite, so bullets
+-- just followed the crosshair (very obvious with No Spread / No Recoil) and
+-- Triggerbot kept firing without any hits.
 function getLocalVehicleModel()
 	local ch = LocalPlayer and LocalPlayer.Character
 	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
 	local seat = hum and hum.SeatPart
 	if not seat then return nil end
-	if not seat:FindFirstAncestor("Vehicles") then return nil end
 	local model = seat:FindFirstAncestorOfClass("Model")
 	if model and model ~= ch then return model end
 	return nil
+end
+
+-- Approximate origin of the game's own bullet raycast (WeaponController origin):
+-- third-person hip fire starts at the character's Head; first-person / scoped
+-- fire starts at the eye/camera.
+function getShotOrigin()
+	local ch = getChar()
+	if not ch then return nil end
+	local head = ch:FindFirstChild("Head")
+	if not head then return nil end
+	local cam = getCamera()
+	if cam and (cam.CFrame.Position - head.Position).Magnitude < 4 then
+		return cam.CFrame.Position
+	end
+	return head.Position + Vector3.new(0, -0.10000000149011612, 0)
 end
 
 function isTargetVisible(t, part)
