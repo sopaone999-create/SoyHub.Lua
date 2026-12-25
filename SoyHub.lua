@@ -1420,13 +1420,13 @@ local function normalizeElementLayout(base)
 			local sw = d:FindFirstChild("Toggle")
 			if icon then
 				setIfChanged(icon, "AnchorPoint", Vector2.new(0, 0.5))
-				setIfChanged(icon, "Position", UDim2.new(0, 6, 0.5, 0))
-				setIfChanged(icon, "Size", UDim2.fromOffset(14, 14))
+				setIfChanged(icon, "Position", UDim2.new(0, 7, 0.5, 0))
+				setIfChanged(icon, "Size", UDim2.fromOffset(15, 15))
 			end
 			if badge then
 				setIfChanged(badge, "AnchorPoint", Vector2.new(1, 0.5))
 				setIfChanged(badge, "Position", UDim2.new(1, -36, 0.5, 0))
-				setIfChanged(badge, "Size", UDim2.fromOffset(54, 18))
+				setIfChanged(badge, "Size", UDim2.fromOffset(44, 18))
 				setIfChanged(badge, "TextSize", 9)
 			end
 			if sw and sw:IsA("GuiObject") then
@@ -1435,13 +1435,13 @@ local function normalizeElementLayout(base)
 			end
 			if nameObj then
 				setIfChanged(nameObj, "AnchorPoint", Vector2.new(0, 0.5))
-				setIfChanged(nameObj, "Position", UDim2.new(0, 26, 0.5, 0))
-				setIfChanged(nameObj, "Size", UDim2.new(1, -108, 1, 0))
+				setIfChanged(nameObj, "Position", UDim2.new(0, 27, 0.5, 0))
+				setIfChanged(nameObj, "Size", UDim2.new(1, -110, 1, 0))
 				setIfChanged(nameObj, "TextWrapped", false)
 				setIfChanged(nameObj, "TextXAlignment", Enum.TextXAlignment.Left)
 				setIfChanged(nameObj, "TextYAlignment", Enum.TextYAlignment.Center)
 				pcall(function() setIfChanged(nameObj, "TextTruncate", Enum.TextTruncate.None) end)
-				fitTextSize(nameObj, 12, 9)
+				fitTextSize(nameObj, 13, 10)
 			end
 		elseif d:IsA("ImageLabel") and d.Name == "DropdownImage" then
 			setIfChanged(d, "AnchorPoint", Vector2.new(1, 0))
@@ -1459,32 +1459,38 @@ local function normalizeElementLayout(base)
 				-- leave a clear gap before the 3x3 grid dropdown icon (no overlap/squish)
 				setIfChanged(d, "Size", UDim2.new(1, -46, 0, 38))
 				setIfChanged(d, "TextWrapped", false)
-				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.AtEnd) end)
-				fitTextSize(d, 11, 8, nil, 10)
+				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
+				fitTextSize(d, 12, 10, nil, 10)
 			elseif d.Name == "SliderName" then
 				setIfChanged(d, "TextWrapped", false)
 				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
-				fitTextSize(d, 11, 9)
+				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
+				fitTextSize(d, 12, 10)
 			elseif d.Name == "OptionName" or d.Name == "KeybindName"
 				or d.Name == "ButtonInteract" or d.Name == "InputField" or d.Name == "SliderValue"
 				or d.Name == "SearchBox" then
 				setIfChanged(d, "TextWrapped", false)
-				fitTextSize(d, 11, 9)
+				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
+				local isSmall = (d.Name == "KeybindName" or d.Name == "SliderValue")
+				local isButton = (d.Name == "ButtonInteract")
+				fitTextSize(d, isButton and 13 or (isSmall and 11 or 12), 10, nil, isButton and 12 or 6)
 			elseif d.Name == "Checkmark" then
-				setIfChanged(d, "TextSize", 12)
+				setIfChanged(d, "TextSize", 13)
 				setIfChanged(d, "TextColor3", lightGreen())
 			elseif d.Name == "ParagraphBody" or d.Name == "SubLabel" or d.Name == "LabelText" then
-				setIfChanged(d, "TextSize", 10)
+				setIfChanged(d, "TextSize", 11.5)
 				setIfChanged(d, "TextWrapped", true)
 			elseif d.Name == "HeaderText" then
-				fitTextSize(d, 12, 10)
+				fitTextSize(d, 13, 11)
 			end
 			if d.Name ~= "Title" then setIfChanged(d, "RichText", false) end
 			if d.Name == "DropdownName" or d.Name == "SliderName" or d.Name == "ButtonInteract"
 				or d.Name == "OptionName" then
 				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
-			elseif d.Name == "HeaderText" or d.Name == "SliderValue" then
-				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Center)
+			elseif d.Name == "HeaderText" then
+				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Left)
+			elseif d.Name == "SliderValue" then
+				setIfChanged(d, "TextXAlignment", Enum.TextXAlignment.Right)
 			end
 		end
 	end
