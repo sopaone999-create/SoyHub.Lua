@@ -6453,68 +6453,202 @@ combatLeft:Dropdown({
 	end,
 }, "HitboxBones")
 
--- HBE visuals are ONLY the hitbox chams (transparent 3D box over each selected
--- HBE bone at its expanded size). The old 2D projected hitbox boxes were
--- removed completely and must never come back. Internal feature id stays
--- "Visualise Hitbox Chams" so existing saved configs keep restoring it; the
--- menu shows the short name "Hitbox Chams".
-local hbChamsObjs = {}
-local function clearHitboxChams()
-	for _, obj in pairs(hbChamsObjs) do
-		pcall(function() obj:Destroy() end)
-	end
-	table.clear(hbChamsObjs)
-end
-registerFeature("Visualise Hitbox Chams", {
-	name = "Hitbox Chams", section = combatLeft, icon = ICON.chams,
-	mode = "Toggle",
-	apply = function(on) if not on then clearHitboxChams() end end,
-	tick = function(dt, f)
-		local now = os.clock()
-		if now - (STATE.lastHbChamsTick or 0) < 0.1 then return end
-		STATE.lastHbChamsTick = now
-		local studs = tonumber(OPTS.hitboxExpand) or 0
-		if studs <= 0 then clearHitboxChams() return end
-		local trans = math.clamp(tonumber(OPTS.hitboxChamsTransparency) or 0.55, 0, 1)
-		local seen = {}
-		for _, t in ipairs(getTargetChars(false)) do
-			for _, entry in ipairs(hbePartsFor(t)) do
-				local name, p = entry.name, entry.part
-				local key = tostring(t.player.UserId) .. "_" .. name
-				seen[key] = true
-				local ad = hbChamsObjs[key]
-				if not ad or ad.Adornee ~= p or ad.Parent ~= p then
-					if ad then pcall(function() ad:Destroy() end) end
-					ad = Instance.new("BoxHandleAdornment")
-					ad.Name = "SoyHubHitboxChams"
-					ad.AlwaysOnTop = false
-					ad.ZIndex = 5
-					ad.Adornee = p
-					ad.Parent = p
-					hbChamsObjs[key] = ad
-				end
-				pcall(function()
-					ad.Size = getHbeBaseSize(p) + Vector3.new(studs, studs, studs)
-					ad.Color3 = Color3.fromRGB(92, 255, 138)
-					ad.Transparency = trans
-				end)
-			end
-		end
-		for key, ad in pairs(hbChamsObjs) do
-			if not seen[key] then
-				pcall(function() ad:Destroy() end)
-				hbChamsObjs[key] = nil
-			end
-		end
-	end,
-})
-registerCleanup(clearHitboxChams)
+-- HBE visuals: the selected hitbox bone is drawn at its expanded size as a
+-- visual-only clone welded to the bone (never resizing real Character parts),
+-- so Head HBE visibly expands the enemy's head like Cookie's hitbox expander.
+-- The old 2D projected hitbox boxes stay removed. Internal feature id stays
+-- "Visualise Hitbox Chams" so existing saved configs keep restoring it.
+-- Hitbox Chams has its own fill style, visible/hidden fill colors, outline
+-- toggle, outline styles and visible/hidden outline colors, completely
+-- separate from the regular Chams feature.
+do
+	OPTS.hbChamsStyle = OPTS.hbChamsStyle or "Solid"
+	OPTS.hbChamsOutlineStyle = OPTS.hbChamsOutlineStyle or "Solid"
+	OPTS.hbChamsOutline = OPTS.hbChamsOutline ~= false
+	OPTS.hbChamsFillVisible = OPTS.hbChamsFillVisible or Color3.fromRGB(92, 255, 138)
+	OPTS.hbChamsFillHidden = OPTS.hbChamsFillHidden or Color3.fromRGB(255, 110, 110)
+	OPTS.hbChamsOutlineVisible = OPTS.hbChamsOutlineVisible or Color3.fromRGB(255, 255, 255)
+	OPTS.hbChamsOutlineHidden = OPTS.hbChamsOutlineHidden or Color3.fromRGB(255, 200, 120)
 
-combatLeft:Slider({
-	Name = "Chams Transparency", Default = math.floor(OPTS.hitboxChamsTransparency * 100),
-	Minimum = 0, Maximum = 100, DisplayMethod = "Round", Precision = 0, Suffix = "%",
-	Callback = function(v) OPTS.hitboxChamsTransparency = v / 100 end,
-}, "HitboxChamsTransparency")
+	local hbChamsObjs = {}
+	local hbChamsFolder = nil
+	local hbChamsLastCleanup = 0
+	local function cleanupLegacyHitboxBoxes()
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local ch = plr.Character
+			if ch then
+				for _, d in ipairs(ch:GetDescendants()) do
+					if d.Name == "SoyHubHitboxChams" and d:IsA("BoxHandleAdornment") then
+						pcall(function() d:Destroy() end)
+					end
+				end
+			end
+		end
+	end
+	local function clearHitboxChams()
+		for _, obj in pairs(hbChamsObjs) do
+			if obj.hl then pcall(function() obj.hl:Destroy() end) end
+			if obj.clone then pcall(function() obj.clone:Destroy() end) end
+		end
+		table.clear(hbChamsObjs)
+		if hbChamsFolder then pcall(function() hbChamsFolder:Destroy() end) end
+		hbChamsFolder = nil
+	end
+	local function getHbChamsFolder()
+		local cam = getCamera()
+		local root = cam or Workspace
+		if not hbChamsFolder or hbChamsFolder.Parent ~= root then
+			if hbChamsFolder then pcall(function() hbChamsFolder:Destroy() end) end
+			hbChamsFolder = Instance.new("Folder")
+			hbChamsFolder.Name = "SoyHubHitboxVisuals"
+			hbChamsFolder.Parent = root
+		end
+		return hbChamsFolder
+	end
+	local function makeHbVisual(part, folder)
+		local okc, clone = pcall(function() return part:Clone() end)
+		if not okc or not clone then return nil end
+		local keep = {
+			SurfaceAppearance = true, Decal = true, Texture = true,
+			SpecialMesh = true, FileMesh = true,
+		}
+		local kill = {}
+		for _, d in ipairs(clone:GetDescendants()) do
+			if not keep[d.ClassName] then kill[#kill + 1] = d end
+		end
+		for _, d in ipairs(kill) do pcall(function() d:Destroy() end) end
+		clone.Name = "SoyHubHbeVisual"
+		clone.Anchored = true
+		clone.CanCollide = false
+		clone.CanTouch = false
+		clone.CanQuery = false
+		clone.Massless = true
+		clone.CastShadow = false
+		if part.Transparency >= 0.95 then
+			clone.Transparency = 0
+			clone.Material = Enum.Material.SmoothPlastic
+			clone.Color = Color3.fromRGB(255, 255, 255)
+		else
+			clone.Transparency = math.clamp(part.Transparency, 0, 1)
+		end
+		clone.Parent = folder
+		local hl = Instance.new("Highlight")
+		hl.Name = "SoyHubHbeCham"
+		hl.Adornee = clone
+		hl.Enabled = true
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Parent = clone
+		return clone, hl
+	end
+
+	registerFeature("Visualise Hitbox Chams", {
+		name = "Hitbox Chams", section = combatLeft, icon = ICON.chams,
+		mode = "Toggle",
+		apply = function(on)
+			cleanupLegacyHitboxBoxes()
+			if not on then clearHitboxChams() end
+		end,
+		tick = function(dt, f)
+			local now = os.clock()
+			if now - hbChamsLastCleanup > 0.5 then
+				hbChamsLastCleanup = now
+				cleanupLegacyHitboxBoxes()
+			end
+			local studs = tonumber(OPTS.hitboxExpand) or 0
+			if studs <= 0 then clearHitboxChams() return end
+			local cam = getCamera()
+			local folder = getHbChamsFolder()
+			local trans = math.clamp(tonumber(OPTS.hitboxChamsTransparency) or 0.55, 0, 1)
+			local outlineOn = OPTS.hbChamsOutline ~= false
+			local tsec = now * (tonumber(OPTS.chamsSpeed) or 1)
+			local seen = {}
+			local idx = 0
+			for _, t in ipairs(getTargetChars(false)) do
+				for _, entry in ipairs(hbePartsFor(t)) do
+					local name, p = entry.name, entry.part
+					local key = tostring(t.player.UserId) .. "_" .. name
+					seen[key] = true
+					idx = idx + 1
+					local obj = hbChamsObjs[key]
+					if not obj or obj.part ~= p or not obj.clone or obj.clone.Parent == nil then
+						if obj then
+							if obj.hl then pcall(function() obj.hl:Destroy() end) end
+							if obj.clone then pcall(function() obj.clone:Destroy() end) end
+						end
+						local clone, hl = makeHbVisual(p, folder)
+						if clone and hl then
+							obj = { part = p, clone = clone, hl = hl, lastColor = 0, visible = false, lastVisCheck = 0 }
+							hbChamsObjs[key] = obj
+						else
+							obj = nil
+						end
+					end
+					if obj then
+						pcall(function()
+							obj.clone.CFrame = p.CFrame
+							obj.clone.Size = getHbeBaseSize(p) + Vector3.new(studs, studs, studs)
+						end)
+						if now - (obj.lastColor or 0) >= 0.03 then
+							obj.lastColor = now
+							if now - (obj.lastVisCheck or 0) >= 0.1 then
+								obj.lastVisCheck = now
+								obj.visible = (cam and raycastVisible(cam.CFrame.Position, p.Position, t.char)) or false
+							end
+							local ratio = math.clamp(t.hum.Health / math.max(1, t.hum.MaxHealth), 0, 1)
+							local fill, outline
+							if type(STATE.computeHbeChamColors) == "function" then
+								fill, outline = STATE.computeHbeChamColors(tsec, idx, ratio, obj.visible == true)
+							end
+							local fCol = obj.visible and (OPTS.hbChamsFillVisible or Color3.fromRGB(92, 255, 138)) or (OPTS.hbChamsFillHidden or Color3.fromRGB(255, 110, 110))
+							local oCol = obj.visible and (OPTS.hbChamsOutlineVisible or Color3.new(1, 1, 1)) or (OPTS.hbChamsOutlineHidden or Color3.fromRGB(255, 200, 120))
+							fill = fill or fCol
+							outline = outline or oCol
+							pcall(function()
+								obj.hl.FillColor = fill
+								obj.hl.OutlineColor = outline
+								obj.hl.FillTransparency = trans
+								obj.hl.OutlineTransparency = outlineOn and 0 or 1
+								obj.hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+								obj.hl.Enabled = true
+								if p.Transparency >= 0.95 then obj.clone.Color = Color3.fromRGB(255, 255, 255) end
+							end)
+						end
+					end
+				end
+			end
+			for key, obj in pairs(hbChamsObjs) do
+				if not seen[key] then
+					if obj.hl then pcall(function() obj.hl:Destroy() end) end
+					if obj.clone then pcall(function() obj.clone:Destroy() end) end
+					hbChamsObjs[key] = nil
+				end
+			end
+		end,
+	})
+	registerCleanup(clearHitboxChams)
+
+	combatLeft:Slider({
+		Name = "Hitbox Chams Transparency", Default = math.floor((OPTS.hitboxChamsTransparency or 0.55) * 100),
+		Minimum = 0, Maximum = 100, DisplayMethod = "Round", Precision = 0, Suffix = "%",
+		Callback = function(v) OPTS.hitboxChamsTransparency = v / 100 end,
+	}, "HitboxChamsTransparency")
+	combatLeft:Dropdown({
+		Name = "Hitbox Chams Style", Search = false, Multi = false, Required = true,
+		Options = { "Solid", "Galaxy", "Nebula", "Psychedelic", "Void", "Aurora", "Glitch", "Inferno",
+			"Matrix", "Spectrum", "Rainbow", "Neon", "Ghost", "Fresnel", "X-Ray", "Plasma", "Health" }, Default = 1,
+		Callback = function(v) OPTS.hbChamsStyle = v end,
+	}, "HBEChamsStyle")
+	combatLeft:Colorpicker({ Name = "HBE Fill Visible", Default = OPTS.hbChamsFillVisible, Callback = function(v) OPTS.hbChamsFillVisible = v end }, "HBEChamsFillVisible")
+	combatLeft:Colorpicker({ Name = "HBE Fill Hidden", Default = OPTS.hbChamsFillHidden, Callback = function(v) OPTS.hbChamsFillHidden = v end }, "HBEChamsFillHidden")
+	combatLeft:Toggle({ Name = "Hitbox Chams Outlines", Default = OPTS.hbChamsOutline, Callback = function(v) OPTS.hbChamsOutline = v end }, "HBEChamsOutlines")
+	combatLeft:Dropdown({
+		Name = "HBE Outline Style", Search = false, Multi = false, Required = true,
+		Options = { "Solid", "Pulse", "Rainbow", "Gradient", "Health", "Match Fill" }, Default = 1,
+		Callback = function(v) OPTS.hbChamsOutlineStyle = v end,
+	}, "HBEOutlineStyle")
+	combatLeft:Colorpicker({ Name = "HBE Outline Visible", Default = OPTS.hbChamsOutlineVisible, Callback = function(v) OPTS.hbChamsOutlineVisible = v end }, "HBEChamsOutlineVisible")
+	combatLeft:Colorpicker({ Name = "HBE Outline Hidden", Default = OPTS.hbChamsOutlineHidden, Callback = function(v) OPTS.hbChamsOutlineHidden = v end }, "HBEChamsOutlineHidden")
+end
 
 makeHeader(combatRight, "aiming & filters")
 
@@ -7518,6 +7652,37 @@ local function computeChamColors(t, i, ratio, visible)
 	if tintHue then
 		fill = fill:Lerp(Color3.fromHSV(tintHue, 0.9, 0.45), 0.7)
 		outline = outline:Lerp(Color3.fromHSV(tintHue, 0.95, 1), 0.7)
+	end
+	return fill, outline
+end
+
+-- HBE Chams own look: completely independent style/tint/outline colors from the
+-- regular Chams feature. Only called by the Hitbox Chams tick.
+STATE.computeHbeChamColors = function(t, i, ratio, visible)
+	local fillCol = visible and (OPTS.hbChamsFillVisible or Color3.fromRGB(92, 255, 138))
+		or (OPTS.hbChamsFillHidden or Color3.fromRGB(255, 110, 110))
+	local outlineCol = visible and (OPTS.hbChamsOutlineVisible or Color3.new(1, 1, 1))
+		or (OPTS.hbChamsOutlineHidden or Color3.fromRGB(255, 200, 120))
+	local style = OPTS.hbChamsStyle or "Solid"
+	local fill = fillCol
+	if style ~= "Solid" and chamsPalette[style] then
+		local pf = chamsPalette[style](t, i, ratio)
+		fill = fillCol:Lerp(pf, 0.45)
+	end
+	local ost = OPTS.hbChamsOutlineStyle or "Solid"
+	local outline = outlineCol
+	if ost == "Match Fill" then
+		outline = fill
+	elseif ost == "Pulse" then
+		local b = 0.55 + 0.45 * math.sin(t * 6 + i)
+		outline = outlineCol:Lerp(Color3.new(1, 1, 1), math.clamp(1 - b, 0, 0.6))
+	elseif ost == "Rainbow" then
+		outline = Color3.fromHSV((t * 0.35 + i * 0.17) % 1, 0.85, 1)
+	elseif ost == "Gradient" then
+		local k = (math.sin(t * 2.5 + i) + 1) * 0.5
+		outline = outlineCol:Lerp(fill, k)
+	elseif ost == "Health" then
+		outline = Color3.fromRGB(255, 70, 90):Lerp(Color3.fromRGB(80, 255, 140), ratio or 1)
 	end
 	return fill, outline
 end
