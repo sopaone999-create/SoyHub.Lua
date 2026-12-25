@@ -6335,29 +6335,37 @@ local function defenseTick(dt, f)
 	if mag <= 0 then
 		local backup = STATE.findBackupWeaponSlot(ctrl, slot)
 		if backup then
-			-- Empty while reloading (or dry): swap to the loaded backup. SelectSlot
-			-- clears the local reload lock and the server cancels the reload.
-			defenseTrySwitch(ctrl, backup, now)
+			-- Empty while reloading (or dry): immediately pull out the best
+			-- loaded backup gun, even when the attacker is not in sight yet.
+			-- SelectSlot clears the local reload lock and cancels the reload.
+			local before = tostring(slot)
+			if defenseTrySwitch(ctrl, backup, now) and tostring(ctrl.store.Get("EquippedSlot")) ~= before then
+				defenseNote("switch_empty", tostring(backup))
+			end
 		elseif not reloading then
 			defenseTryReload(ctrl, now)
 		end
 		STATE.defenseTarget = nil
 		return
 	end
+	-- Rounds remain: the moment damage lands during a reload, ALWAYS cancel the
+	-- reload so the rest of the magazine is usable (even if the shooter is not
+	-- visible yet). cancelReloadForFire keeps the local fire lock until the
+	-- server acks, so no silent local mag drain.
+	if reloading or STATE.reloadCancelPendingAt then
+		local ready = STATE.cancelReloadForFire(ctrl)
+		if not ready then
+			STATE.defenseTarget = nil
+			return
+		end
+		STATE.defenseStats.cancels = STATE.defenseStats.cancels + 1
+		defenseNote("cancel", tostring(slot))
+	end
 	local fromPos = typeof(STATE.defenseFrom) == "Vector3" and STATE.defenseFrom or nil
 	local target = STATE.findDefenseTarget(fromPos)
 	if not target then
-		-- No visible threat: let an in-progress reload finish instead of wasting it.
-		if not reloading then STATE.defenseTarget = nil end
+		STATE.defenseTarget = nil
 		return
-	end
-	if reloading or STATE.reloadCancelPendingAt then
-		-- Rounds remain: cancel cleanly. cancelReloadForFire keeps the local
-		-- fire lock until the server acks, so no silent local mag drain.
-		local ready = STATE.cancelReloadForFire(ctrl)
-		if not ready then return end
-		STATE.defenseStats.cancels = STATE.defenseStats.cancels + 1
-		defenseNote("cancel", tostring(slot))
 	end
 	if not target.part.Parent or not target.target.hum or target.target.hum.Health <= 0 then
 		STATE.defenseTargetCacheUntil = 0
