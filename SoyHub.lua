@@ -1316,7 +1316,7 @@ STATE.tabKit = (function()
 		midBg = 0.92, midStroke = 0.84,
 		nearBg = 0.88, nearStroke = 0.72,
 		fillBg = 0.52, fillStroke = 0.16,
-		shineBg = 0.80, railGlowBg = 0.82, railBg = 0.04,
+		shineBg = 0.80, railGlowBg = 0.86, railBg = 0.02,
 	}
 	local indicator = nil
 	local anim = { conn = nil, token = 0, curY = 0, presence = 0, targetY = 0 }
@@ -1479,14 +1479,14 @@ STATE.tabKit = (function()
 			railGlow.BorderSizePixel = 0
 			railGlow.AnchorPoint = Vector2.new(0, 0.5)
 			railGlow.Position = UDim2.new(0, 1, 0.5, 0)
-			railGlow.Size = UDim2.fromOffset(6, 18)
+			railGlow.Size = UDim2.fromOffset(4, 16)
 			railGlow.ZIndex = 4
 			railGlow.Parent = fill
 			ensureCorner(railGlow, "SoyHubTabRailGlowCorner", UDim.new(1, 0))
 		end
 		setIfChanged(railGlow, "AnchorPoint", Vector2.new(0, 0.5))
 		setIfChanged(railGlow, "Position", UDim2.new(0, 1, 0.5, 0))
-		setIfChanged(railGlow, "Size", UDim2.fromOffset(6, 18))
+		setIfChanged(railGlow, "Size", UDim2.fromOffset(4, 16))
 
 		local rail = fill:FindFirstChild("SoyHubTabRail")
 		if rail and not rail:IsA("Frame") then rail:Destroy(); rail = nil end
@@ -1496,15 +1496,15 @@ STATE.tabKit = (function()
 			rail:SetAttribute("SoyHubDeco", true)
 			rail.BorderSizePixel = 0
 			rail.AnchorPoint = Vector2.new(0, 0.5)
-			rail.Position = UDim2.new(0, 3, 0.5, 0)
-			rail.Size = UDim2.fromOffset(2, 13)
+			rail.Position = UDim2.new(0, 2, 0.5, 0)
+			rail.Size = UDim2.fromOffset(2, 12)
 			rail.ZIndex = 5
 			rail.Parent = fill
 			ensureCorner(rail, "SoyHubTabRailCorner", UDim.new(1, 0))
 		end
 		setIfChanged(rail, "AnchorPoint", Vector2.new(0, 0.5))
-		setIfChanged(rail, "Position", UDim2.new(0, 3, 0.5, 0))
-		setIfChanged(rail, "Size", UDim2.fromOffset(2, 13))
+		setIfChanged(rail, "Position", UDim2.new(0, 2, 0.5, 0))
+		setIfChanged(rail, "Size", UDim2.fromOffset(2, 12))
 
 		indicator = {
 			root = root,
