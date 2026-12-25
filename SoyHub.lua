@@ -25,6 +25,11 @@ end
 local function cleanupOld()
 	if STATE._cleaning then return end
 	STATE._cleaning = true
+	if STATE.tabKit and STATE.tabKit.stop then pcall(STATE.tabKit.stop) end
+	STATE.tabKit = nil
+	if type(STATE.activeTabName) == "string" and STATE.activeTabName ~= "" then
+		STATE.prevActiveTabName = STATE.activeTabName
+	end
 	if STATE.restoreWeaponMods then pcall(STATE.restoreWeaponMods) end
 	if STATE.restoreAllFeatures then pcall(STATE.restoreAllFeatures) end
 	local oldWindow = STATE.window
@@ -77,7 +82,8 @@ local function cleanupOld()
 	STATE.tabConns = nil
 	STATE.dragConns = nil
 	STATE.switchConns = {}
-	STATE.customControls = nil
+	STATE.prevActiveTabName = STATE.prevActiveTabName
+	STATE.activeTabName = nil
 	for _, k in ipairs({ "styleEditor", "openEditor", "editor", "editorUndo", "editorRedo", "takeSnapshot", "modeGui" }) do
 		STATE[k] = nil
 	end
