@@ -1355,6 +1355,11 @@ STATE.switchConns = STATE.switchConns or {}
 STATE.switchTweens = STATE.switchTweens or setmetatable({}, { __mode = "k" })
 local function paintSwitch(sw)
 	if not sw or not sw:IsA("ImageButton") then return end
+	local SWITCH_W, SWITCH_H = WidgetKit.SWITCH_W, WidgetKit.SWITCH_H
+	local SWITCH_RIGHT = WidgetKit.SWITCH_RIGHT
+	local ensureDecoStroke = WidgetKit.ensureDecoStroke
+	local ensureSwitchFill = WidgetKit.ensureSwitchFill
+	local dressSwitchThumb = WidgetKit.dressSwitchThumb
 	local on = (tonumber(sw.ImageTransparency) or 0.5) < 0.25
 	local prevOn = sw:GetAttribute("SoyHubOn")
 	local hover = sw:GetAttribute("SoyHubHover") == true
