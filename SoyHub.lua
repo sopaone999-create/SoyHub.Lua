@@ -5919,6 +5919,7 @@ local function triggerbotTick(dt, f)
 			local reloadActive = STATE.isReloadingActive(ctrlNow) or STATE.reloadCancelPendingAt ~= nil
 			if reloadActive and mag > 0 then
 				if not STATE.cancelReloadForFire(ctrlNow) then return end
+				STATE.midReloadCancels = (STATE.midReloadCancels or 0) + 1
 			elseif mag <= 0 then
 				local backup = STATE.findBackupWeaponSlot(ctrlNow, rslot)
 				if backup then
@@ -5926,6 +5927,7 @@ local function triggerbotTick(dt, f)
 					if not (STATE.midReloadSwitchSlot == tostring(backup) and tnow - (STATE.midReloadSwitchAt or 0) < 0.18) then
 						STATE.midReloadSwitchAt = tnow
 						STATE.midReloadSwitchSlot = tostring(backup)
+						STATE.midReloadSwitches = (STATE.midReloadSwitches or 0) + 1
 						pcall(function()
 							if ctrlNow.wc and type(ctrlNow.wc.SelectSlot) == "function" then
 								ctrlNow.wc:SelectSlot(tonumber(backup))
