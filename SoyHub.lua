@@ -6045,9 +6045,12 @@ registerFeature("Semi to Full Auto", {
 })
 
 -- Auto Reload: ammo drains normally and the game's own server-authoritative
--- reload starts the moment the equipped magazine hits zero. No ReloadTime
--- patching and no client-side mag refill, so the server never rejects the
--- magazine or desyncs from the client.
+-- reload starts the EXACT frame the equipped magazine reaches zero (the game's
+-- fire loop only reloads after a dry trigger pull). No ReloadTime patching and
+-- no client-side mag refill, so the server never rejects the magazine or
+-- desyncs from the client. Mid-reload responsiveness is handled by Triggerbot /
+-- Auto Fire (cancel when rounds remain, swap to a loaded backup when empty) and
+-- by Damage Defense.
 local autoReloadAt = 0
 local autoReloadSlot = nil
 registerFeature("Auto Reload", {
@@ -6064,18 +6067,20 @@ registerFeature("Auto Reload", {
 		if type(pocket) ~= "table" or pocket.Kind ~= "Weapon" then autoReloadAt = 0 return end
 		local mag = tonumber(pocket.Mag)
 		if mag == nil or mag > 0 then autoReloadAt = 0 return end
+		-- Never interfere with an in-flight reload cancel or an active reload.
+		if STATE.reloadCancelPendingAt then return end
+		if STATE.isReloadingActive(ctrl) then return end
 		local now = os.clock()
-		if autoReloadSlot ~= slot or now - autoReloadAt > 0.5 then
-			autoReloadSlot = slot
-			autoReloadAt = now
-			pcall(function()
-				if ctrl.wc and type(ctrl.wc.Reload) == "function" then
-					ctrl.wc:Reload()
-				elseif ctrl.reloadApi and type(ctrl.reloadApi.Reload) == "function" then
-					ctrl.reloadApi:Reload()
-				end
-			end)
-		end
+		if autoReloadSlot == slot and now - autoReloadAt < 0.25 then return end
+		autoReloadSlot = slot
+		autoReloadAt = now
+		pcall(function()
+			if ctrl.wc and type(ctrl.wc.Reload) == "function" then
+				ctrl.wc:Reload()
+			elseif ctrl.reloadApi and type(ctrl.reloadApi.Reload) == "function" then
+				ctrl.reloadApi:Reload()
+			end
+		end)
 	end,
 })
 
