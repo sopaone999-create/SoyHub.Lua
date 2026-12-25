@@ -1220,6 +1220,10 @@ dressDropdownWidget = function(dd)
 	if lbl and lbl:IsA("TextLabel") then
 		setIfChanged(lbl, "TextColor3", text:Lerp(accent, open and 0.36 or (hover and 0.22 or 0.12)))
 	end
+	local img = dd:FindFirstChild("DropdownImage")
+	if img and img:IsA("ImageLabel") then
+		setIfChanged(img, "ImageColor3", open and accent:Lerp(WHITE, 0.22) or (hover and lightGreen() or accent:Lerp(dim, 0.26)))
+	end
 
 	local frame = dd:FindFirstChild("DropdownFrame")
 	if frame then
@@ -11328,6 +11332,11 @@ if baseNow then
 				dressDropdownOption(obj)
 			elseif obj:IsA("TextLabel") and (obj.Name == "OptionName" or obj.Name == "Checkmark") and obj.Parent and obj.Parent.Name == "Option" then
 				dressDropdownOption(obj.Parent)
+			end
+			if obj.Name == "DropdownName" or obj.Name == "DropdownImage" or obj.Name == "Interact" then
+				local cur = obj.Parent
+				while cur and cur.Name ~= "Dropdown" do cur = cur.Parent end
+				if cur then pcall(dressDropdownWidget, cur) end
 			end
 			if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
 				guardFont(obj)
