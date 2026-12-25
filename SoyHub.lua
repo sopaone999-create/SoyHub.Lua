@@ -5553,19 +5553,31 @@ local function crosshairOnTarget(cam, mp)
 		local model = hit.Instance:FindFirstAncestorOfClass("Model")
 		local hum = model and model:FindFirstChildOfClass("Humanoid")
 		local plr = model and Players:GetPlayerFromCharacter(model)
-		if plr and hum and hum.Health > 0 and isCombatTarget(plr, model) then
+		if plr and hum and hum.Health > 0 and (isCombatTarget(plr, model) or isKnockedTarget(plr, model)) then
 			STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = true
+			STATE.crosshairLastTarget = {
+				player = plr, char = model, hum = hum,
+				root = model:FindFirstChild("HumanoidRootPart"),
+				head = model:FindFirstChild("Head"),
+				knocked = isKnockedChar(model),
+			}
+			STATE.crosshairLastKnocked = STATE.crosshairLastTarget.knocked
 			return true
 		end
 	end
 	local studs = tonumber(OPTS.hitboxExpand) or 0
 	if studs <= 0 or OPTS.visibilityCheck then
 		STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = false
+		STATE.crosshairLastKnocked = false
 		return false
 	end
 	local include = {}
+	local includeOwner = {}
 	for _, t in ipairs(getTargetChars(false, true)) do
-		for _, entry in ipairs(hbePartsFor(t)) do table.insert(include, entry.part) end
+		for _, entry in ipairs(hbePartsFor(t)) do
+			table.insert(include, entry.part)
+			includeOwner[entry.part] = t
+		end
 	end
 	if #include == 0 then return false end
 	local boxParams = RaycastParams.new()
@@ -5573,7 +5585,10 @@ local function crosshairOnTarget(cam, mp)
 	boxParams.FilterDescendantsInstances = include
 	local boxHit = Workspace:Raycast(ray.Origin, ray.Direction * 700, boxParams)
 	if boxHit then
+		local owner = includeOwner[boxHit.Instance]
 		STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = true
+		STATE.crosshairLastTarget = owner
+		STATE.crosshairLastKnocked = owner and owner.knocked == true or false
 		return true
 	end
 	-- Screen-space overlap fallback for the expanded hitboxes (works even when the
@@ -5593,6 +5608,8 @@ local function crosshairOnTarget(cam, mp)
 					if Vector2.new(vp.X - mp.X, vp.Y - mp.Y).Magnitude <= rad
 						and (not OPTS.visibilityCheck or raycastVisible(cam.CFrame.Position, p.Position, t.char)) then
 						STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = true
+						STATE.crosshairLastTarget = t
+						STATE.crosshairLastKnocked = t.knocked == true or isKnockedChar(t.char)
 						return true
 					end
 				end
@@ -5600,6 +5617,7 @@ local function crosshairOnTarget(cam, mp)
 		end
 	end
 	STATE.crosshairCacheAt = now; STATE.crosshairCacheMp = mp; STATE.crosshairCacheVal = false
+	STATE.crosshairLastKnocked = false
 	return false
 end
 
