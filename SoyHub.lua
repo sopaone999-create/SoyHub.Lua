@@ -1153,7 +1153,7 @@ local function styleObject(obj, base)
 			setIfChanged(obj, "TextColor3", appearance.text)
 		end
 		local presetNow = UI_PRESETS[appearance.uiPreset]
-		local targetSize = TEXT_SIZE_TARGETS[obj.Name]
+		local targetSize = (STATE.textSizeTargets or {})[obj.Name]
 		if obj.Name == "Title" then
 			targetSize = (presetNow and presetNow.titleSize) or 16
 		elseif obj.Name == "TabSwitcherName" then
