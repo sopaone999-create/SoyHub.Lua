@@ -1697,12 +1697,13 @@ function STATE.layoutLogoStyle(host, w, h, thick, style, strokeName, isMini)
 		local pad = (opts.pad or 0) * s
 		local alpha = opts.alpha or 0
 		local z0 = opts.z or 1
+		local fitScale = scale * (isMini and 0.90 or 1)
 		for i = 1, total do
 			local a, b = superSRibbon[i], superSRibbon[i + 1]
-			local x1 = (0.5 + (a[1] - 0.5) * scale) * w + ox * s
-			local y1 = (0.5 + (a[2] - 0.5) * scale) * h + oy * s
-			local x2 = (0.5 + (b[1] - 0.5) * scale) * w + ox * s
-			local y2 = (0.5 + (b[2] - 0.5) * scale) * h + oy * s
+			local x1 = (0.5 + (a[1] - 0.5) * fitScale) * w + ox * s
+			local y1 = (0.5 + (a[2] - 0.5) * fitScale) * h + oy * s
+			local x2 = (0.5 + (b[1] - 0.5) * fitScale) * w + ox * s
+			local y2 = (0.5 + (b[2] - 0.5) * fitScale) * h + oy * s
 			local dx, dy = x2 - x1, y2 - y1
 			local len = math.sqrt(dx * dx + dy * dy)
 			local ang = math.deg(math.atan2(dy, dx))
@@ -1721,7 +1722,7 @@ function STATE.layoutLogoStyle(host, w, h, thick, style, strokeName, isMini)
 	end
 
 	if style == "Neon Bold" then
-		build("Glow", 0.98, 0, 0, 1.75, function() return accent:Lerp(white, 0.12) end, { alpha = 0.74, z = 0 })
+		build("Glow", 0.96, 0, 0, 1.55, function() return accent:Lerp(white, 0.12) end, { alpha = 0.74, z = 0 })
 		build("Rib", 0.95, 0, 0, 1.12, function() return accent end, { outline = true, pad = 6, z = 5, bevel = true, bevelCol = white, bevelTrans = 0.18 })
 	elseif style == "Hollow Neon" then
 		build("Glow", 0.96, 0, 0, 1.42, function() return accent end, { alpha = 0.78, z = 0 })
