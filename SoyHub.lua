@@ -984,7 +984,7 @@ local function styleObject(obj, base)
 	if not obj then return end
 	if obj.Name == "SoyHubModeMenu" or obj.Name == "SoyHubModeLink" or obj:FindFirstAncestor("SoyHubModeMenu") then return end
 	if obj.Name == "SoyHubBrandS" or obj.Name:sub(1, 18) == "SoyHubBrandSStroke"
-		or obj.Name == "SoyHubMiniS" or obj.Name == "SoyHubMiniSStroke" then
+		or obj.Name == "SoyHubMiniS" or obj.Name:sub(1, 17) == "SoyHubMiniSStroke" then
 		if obj.Name == "SoyHubBrandSBlock" then
 			setIfChanged(obj, "BackgroundColor3", appearance.accent)
 		end
@@ -1678,7 +1678,7 @@ function STATE.layoutLogoStyle(host, w, h, thick, style, strokeName, isMini)
 
 	local function addSeg(name, len, t, mx, my, ang, z, col, trans, radius)
 		local f = Instance.new("Frame")
-		f.Name = name
+		f.Name = strokeName .. name
 		f.AnchorPoint = Vector2.new(0.5, 0.5)
 		f.Size = UDim2.fromOffset(math.max(1, len), math.max(1, t))
 		f.Position = UDim2.fromOffset(mx, my)
@@ -2827,6 +2827,7 @@ local function applyGlobalPalette(entry)
 	buildBackground(appearance.background or "Grid")
 	buildAmbient()
 	if STATE.styleConfigUI then pcall(STATE.styleConfigUI) end
+	if STATE.persistAppearanceLive then pcall(STATE.persistAppearanceLive) end
 	Window:Notify({ Title = "SOYHUB", Description = "menu color: " .. entry.name, Lifetime = 2 })
 end
 STATE.globalPalette = GLOBAL_COLOR_PALETTE
@@ -2919,6 +2920,7 @@ menuRight:Dropdown({
 		pushUndo("logo style: " .. tostring(value))
 		appearance.logoStyle = value
 		applyAppearance()
+		if STATE.persistAppearanceLive then pcall(STATE.persistAppearanceLive) end
 	end,
 }, "SoyHubLogoStyle")
 
@@ -3470,6 +3472,26 @@ local function loadSlot(rawName)
 	return true
 end
 STATE.loadSlot = loadSlot
+-- Keep logo-shop / global-palette appearance choices across reloads even when
+-- the user does not press Save again: update only the appearance block of the
+-- active auto-load config, leaving features/options exactly as saved.
+STATE.persistAppearanceLive = function()
+	if not readfile or not writefile then return false end
+	local name = getAutoLoadName()
+	if not name or name == "" then return false end
+	local path = configPath(name)
+	local okRead, text = pcall(readfile, path)
+	if not okRead or type(text) ~= "string" then return false end
+	local data = decodeConfig(text)
+	if type(data) ~= "table" then data = { version = 2 } end
+	data.appearance = {}
+	for k, v in pairs(snapshotAppearance()) do
+		data.appearance[k] = encodeVal(v)
+	end
+	data.savedAt = os.date("%Y-%m-%d %H:%M")
+	local okWrite = pcall(function() writefile(path, encodeConfig(data)) end)
+	return okWrite
+end
 STATE.autoLoadConfig = function()
 	local name = getAutoLoadName()
 	if not name then return false end
