@@ -1146,22 +1146,48 @@ local function styleObject(obj, base)
 			local active = obj.Parent and obj.Parent:FindFirstChild("TabSwitcherName") == obj and string.lower(obj.Text) == string.lower(activeTabName)
 			setIfChanged(obj, "TextColor3", active and headerTint or appearance.dim)
 		elseif obj.Name == "Subtitle" or obj.Name == "SubLabel" or obj.Name == "LabelText"
-			or obj.Name == "ParagraphBody" or obj.Name == "Username" or obj.Name == "OptionName" then
+			or obj.Name == "ParagraphBody" or obj.Name == "Username" or obj.Name == "OptionName"
+			or obj.Name == "KeybindName" then
 			setIfChanged(obj, "TextColor3", appearance.dim)
 		else
 			setIfChanged(obj, "TextColor3", appearance.text)
 		end
-		local baseSize = obj:GetAttribute("SoyHubBaseText")
-		if baseSize == nil then
-			baseSize = obj.TextSize
-			obj:SetAttribute("SoyHubBaseText", baseSize)
+		local presetNow = UI_PRESETS[appearance.uiPreset]
+		local targetSize = TEXT_SIZE_TARGETS[obj.Name]
+		if obj.Name == "Title" then
+			targetSize = (presetNow and presetNow.titleSize) or 16
+		elseif obj.Name == "TabSwitcherName" then
+			targetSize = (presetNow and presetNow.tabSize) or 13
+			obj.TextWrapped = false
+			pcall(function() obj.TextTruncate = Enum.TextTruncate.None end)
+		elseif obj.Name == "CurrentTab" then
+			targetSize = (presetNow and presetNow.headerTextSize) or 20
 		end
-		local cap = 13
-		if obj.Name == "Title" then cap = (UI_PRESETS[appearance.uiPreset] and UI_PRESETS[appearance.uiPreset].titleSize) or 15
-		elseif obj.Name == "HeaderText" or obj.Name == "ParagraphHeader" then cap = 12
-		elseif obj.Name == "Subtitle" or obj.Name == "ParagraphBody" or obj.Name == "SubLabel" or obj.Name == "LabelText" then cap = 11
-		elseif obj.Name == "TabSwitcherName" then cap = (UI_PRESETS[appearance.uiPreset] and UI_PRESETS[appearance.uiPreset].tabSize) or 12 obj.TextWrapped = false pcall(function() obj.TextTruncate = Enum.TextTruncate.None end) end
-		setIfChanged(obj, "TextSize", math.clamp(baseSize, 10, cap))
+		if obj.Name == "HeaderText" then
+			local raw = tostring(obj.Text or "")
+			local up = string.upper(raw)
+			if raw ~= up then setIfChanged(obj, "Text", up) end
+			setIfChanged(obj, "TextXAlignment", Enum.TextXAlignment.Left)
+		end
+		if targetSize then
+			setIfChanged(obj, "TextSize", targetSize)
+		else
+			local baseSize = obj:GetAttribute("SoyHubBaseText")
+			if baseSize == nil then
+				baseSize = obj.TextSize
+				obj:SetAttribute("SoyHubBaseText", baseSize)
+			end
+			local cap = 13
+			if obj.Name == "Title" then cap = (presetNow and presetNow.titleSize) or 16
+			elseif obj.Name == "HeaderText" or obj.Name == "ParagraphHeader" then cap = 13
+			elseif obj.Name == "Subtitle" or obj.Name == "ParagraphBody" or obj.Name == "SubLabel" or obj.Name == "LabelText" then cap = 12
+			elseif obj.Name == "TabSwitcherName" then
+				cap = (presetNow and presetNow.tabSize) or 13
+				obj.TextWrapped = false
+				pcall(function() obj.TextTruncate = Enum.TextTruncate.None end)
+			end
+			setIfChanged(obj, "TextSize", math.clamp(baseSize, 10, cap))
+		end
 	end
 
 	local t = obj.BackgroundTransparency
