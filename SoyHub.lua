@@ -1676,7 +1676,7 @@ local function applyAppearance()
 	local targetSidebar = 200
 	if sidebar and content then
 		local baseW = base.AbsoluteSize.X
-		targetSidebar = math.floor(math.clamp(baseW * 0.36, 190, 235) + 0.5)
+		targetSidebar = math.floor(math.clamp(baseW * 0.30, 190, 225) + 0.5)
 		if math.abs(sidebar.AbsoluteSize.X - targetSidebar) > 2 then
 			sidebar.Size = UDim2.new(0, targetSidebar, 1, 0)
 			content.Size = UDim2.new(1, -targetSidebar, 1, 0)
