@@ -2980,7 +2980,9 @@ local logoDefaultIndex = 1
 for i, s in ipairs(STATE.sLogoStyles) do
 	if s == (appearance.logoStyle or "Ribbon S") then logoDefaultIndex = i break end
 end
-menuRight:Dropdown({
+local logoDropdown
+local logoCallbackBusy = false
+logoDropdown = menuRight:Dropdown({
 	Name = "S Logo",
 	Search = false,
 	Multi = false,
@@ -2988,6 +2990,7 @@ menuRight:Dropdown({
 	Options = STATE.sLogoStyles,
 	Default = logoDefaultIndex,
 	Callback = function(value)
+		if logoCallbackBusy then return end
 		pushUndo("logo style: " .. tostring(value))
 		appearance.logoStyle = value
 		applyAppearance()
@@ -3504,6 +3507,14 @@ local function loadSlot(rawName)
 		end
 	end
 	if STATE.applyUIPreset then STATE.applyUIPreset(appearance.uiPreset or "SoyHub Default", true) end
+	if not (STATE.isKnownLogoStyle and STATE.isKnownLogoStyle(appearance.logoStyle)) then
+		appearance.logoStyle = "Ribbon S"
+	end
+	if logoDropdown then
+		logoCallbackBusy = true
+		pcall(function() logoDropdown:UpdateSelection(appearance.logoStyle) end)
+		logoCallbackBusy = false
+	end
 	syncThemeDropdown(appearance.theme)
 	buildBackground(appearance.background or "None")
 	buildAmbient()
