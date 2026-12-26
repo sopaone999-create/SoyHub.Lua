@@ -2654,7 +2654,9 @@ local function normalizeElementLayout(base)
 			elseif d.Name == "SliderValue" then
 				setIfChanged(d, "TextWrapped", false)
 				pcall(function() setIfChanged(d, "TextTruncate", Enum.TextTruncate.None) end)
-				fitTextSize(d, 11, 10, nil, 4)
+				sizeSliderValueBox(d)
+				ensureSliderValueFits(d)
+				fitTextSize(d, 11, 10, d.Size.X.Offset, 6)
 			elseif d.Name == "Checkmark" then
 				setIfChanged(d, "AnchorPoint", Vector2.new(0, 0.5))
 				setIfChanged(d, "Position", UDim2.new(0, 0, 0.5, 0))
