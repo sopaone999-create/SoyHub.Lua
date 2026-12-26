@@ -10918,7 +10918,11 @@ function updateZombieEsp()
 					if inTop and inBot and topVp.Z > 0 and botVp.Z > 0 then
 						idx += 1
 						local id = keyMap[z]
-						if not id then id = idx; keyMap[z] = id end
+						if not id then
+							STATE.zespKeyNext = (STATE.zespKeyNext or 0) + 1
+							id = STATE.zespKeyNext
+							keyMap[z] = id
+						end
 						local key = "z" .. tostring(id) .. "_"
 						local minX, minY = math.min(topVp.X, botVp.X) - 7, math.min(topVp.Y, botVp.Y) - 5
 						local maxX, maxY = math.max(topVp.X, botVp.X) + 7, math.max(topVp.Y, botVp.Y) + 5
