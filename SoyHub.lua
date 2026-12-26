@@ -8789,17 +8789,23 @@ end
 
 -- Camera-aimed nativeFire: the game's real WeaponController fire closure. internalFire keeps the
 -- scoped Fire hook out of zombie shots (Silent Aim targets players only) and the camera is restored.
--- Bullets start at the character's Head in third person and travel along the camera LookVector,
--- so the look direction must come FROM the real shot origin (head) - looking from the offset
--- camera position at the target leaves a 4-5 stud parallax miss on distant zombies.
+-- WeaponController converges bullets from the Head to the spot where the CAMERA crosshair ray
+-- hits the world (its wall ray excludes zombies), so a camera merely pointed parallel to
+-- Head->target misses whenever the backdrop is close behind the zombie - the classic close-range
+-- dry streak. Putting the camera directly on the Head->target line (behind the head, looking at
+-- the target) makes the crosshair ray run along Head->target, so the bullet converges onto the
+-- zombie at any distance and whatever is behind it.
 local function farmAimAndFire(part)
 	local camNow = getCamera()
 	if not camNow or not part or not part.Parent then return false end
 	local oldCF = camNow.CFrame
 	local origin = (type(getShotOrigin) == "function" and getShotOrigin()) or oldCF.Position
 	local dir = part.Position - origin
-	if dir.Magnitude > 0.1 then
-		camNow.CFrame = CFrame.lookAt(oldCF.Position, oldCF.Position + dir)
+	local d = dir.Magnitude
+	if d > 0.1 then
+		local u = dir / d
+		local back = math.clamp((oldCF.Position - origin).Magnitude, 6, 14)
+		camNow.CFrame = CFrame.lookAt(origin - u * back, part.Position)
 	end
 	STATE.internalFire = true
 	local ok = pcall(nativeFire)
