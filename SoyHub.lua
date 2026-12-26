@@ -9030,7 +9030,7 @@ local function swapHotbarWeapons(ctrl)
 			local mag = tonumber(p.Mag) or 0
 			local mode = tostring(cfg.Mode or "Auto")
 			local dmg = tonumber(cfg.Damage) or 0
-			if mag > 0 and mode == "Auto" then
+			if mag > 0 and mode == "Auto" and cfg.Class ~= "Sniper" and cfg.Class ~= "Shotgun" then
 				local d = dps(cfg)
 				if d > bestDps then bestDps = d; bestSlot = i end
 			end
@@ -11014,7 +11014,7 @@ function updateZombieEsp()
 							used[kF] = true
 						end
 						local labelY = y0 - 14
-						if OPTS.zespName ~= false and boxStyle ~= "None" then
+						if OPTS.zespName ~= false then
 							local kind = tostring(z:GetAttribute("Kind") or "Zombie")
 							local lvl = tonumber(z:GetAttribute("Level")) or 0
 							local k = key .. "name"
