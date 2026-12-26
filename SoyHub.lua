@@ -8574,7 +8574,8 @@ local function farmPlaces(O, rootPos)
 		if p.Parent then
 			local st = tostring(p:GetAttribute("State") or "")
 			local left = tonumber(p:GetAttribute("Left")) or 0
-			if left > 0 and (st == "Awake" or st == "Full") then
+			local skipUntil = zf.placeSkip and zf.placeSkip[p] or 0
+			if left > 0 and (st == "Awake" or st == "Full") and now >= skipUntil then
 				local d = flatDist(rootPos, e.center)
 				if d <= 1200 then
 					out[#out + 1] = { inst = p, center = e.center, state = st, left = left, dist = d, title = tostring(p:GetAttribute("Title") or p.Name) }
@@ -8902,8 +8903,7 @@ local function farmTick(dt, f)
 	local function entryLos(e)
 		local p = zombieAimPart(e.z)
 		if not p then return false end
-		if type(raycastVisible) ~= "function" then return true end
-		return raycastVisible(origin, p.Position, zfolderRef and { e.z, zfolderRef } or e.z)
+		return farmClearShot(origin, p.Position, { e.z, zfolderRef })
 	end
 	local zentry, zlos = nil, false
 	if #zlist > 0 then
@@ -8918,7 +8918,9 @@ local function farmTick(dt, f)
 				end
 			end
 		end
-		zentry = zentry or visibleEntry or fallbackEntry or zlist[1]
+		-- Never fall back to a blacklisted zombie: if every live zombie in range is a wall
+		-- shooter or not taking damage, fall through to body looting / the next place.
+		zentry = zentry or visibleEntry or fallbackEntry
 		if zentry and not zlos then zlos = entryLos(zentry) end
 	end
 	if zentry then
@@ -8967,11 +8969,16 @@ local function farmTick(dt, f)
 		if not canShoot then
 			if not los and dist <= 8 then
 				zf.noLosTime = (zf.noLosTime or 0) + dt
-				if zf.noLosTime > 2.0 and #zlist > 1 then
-					bl[z] = now + 5
+				if zf.noLosTime > 2.0 then
+					-- Still blocked after walking right up to it: skip this one for a few seconds
+					-- so we either slide around it for another zombie or push on to a new place.
+					bl[z] = now + 7
 					zf.noLosTime = 0
 					zf.target = nil
 					zf.targetAlive = false
+					zf.dmgTarget = nil
+					farmSetStatus("skipping " .. kind .. " (no line of sight)")
+					return
 				end
 			else
 				zf.noLosTime = 0
@@ -9000,6 +9007,25 @@ local function farmTick(dt, f)
 		local interval = math.clamp(tonumber(fireInfo.interval) or 0.09, 0.05, 0.6)
 		if fireInfo.semi then interval = math.max(interval + 0.04, 0.12) end
 		if now - (zf.lastShotAt or 0) < interval then return end
+		-- Damage watchdog: every zombie that can actually be hit changes Health/Flinch on a
+		-- landed shot. A zombie stuck inside geometry (e.g. Freefall below a dock) never does;
+		-- after 12 dry shots without a single change, blacklist it and stop wasting ammo.
+		local sig = tostring(z:GetAttribute("Health")) .. ":" .. tostring(z:GetAttribute("Flinch"))
+		if zf.dmgTarget ~= z or zf.dmgSig ~= sig then
+			zf.dmgTarget = z
+			zf.dmgSig = sig
+			zf.dmgShots = zf.shots or 0
+			zf.dmgAt = now
+		end
+		if (zf.shots or 0) - (zf.dmgShots or 0) >= 12 then
+			bl[z] = now + 90
+			zf.target = nil
+			zf.targetAlive = false
+			zf.dmgTarget = nil
+			zf.dmgSig = nil
+			farmSetStatus("skipping " .. kind .. " (not taking damage)")
+			return
+		end
 		farmAimAndFire(part)
 		farmSetStatus("shooting " .. kind .. " (" .. math.floor(dist) .. "m) [" .. tostring(curPocket.Id) .. " " .. tostring(mag) .. "/" .. tostring(reserve) .. "]")
 		return
@@ -9054,9 +9080,28 @@ local function farmTick(dt, f)
 		farmSetStatus("moving to " .. p.title .. " [" .. p.state .. "] (" .. math.floor(p.dist) .. "m)")
 	else
 		zf.placeWait = (zf.placeWait or 0) + dt
-		if p.state == "Full" and zf.placeWait > 2.0 then
-			-- wake nudge: walk closer if the place has not flipped to Awake yet
-			farmMoveToward(root, char, p.center, 22, dt)
+		if p.state == "Full" then
+			if zf.placeWait > 2.0 then
+				-- wake nudge: walk closer if the place has not flipped to Awake yet
+				farmMoveToward(root, char, p.center, 22, dt)
+			end
+			if zf.placeWait > 9.0 then
+				zf.placeSkip = zf.placeSkip or {}
+				zf.placeSkip[p.inst] = now + 20
+				zf.placeInst = nil
+				zf.placeWait = 0
+				farmSetStatus(p.title .. " is not waking; trying another place")
+				return
+			end
+		elseif p.state == "Awake" and zf.placeWait > 2.5 then
+			-- Awake with zombies "left" yet nothing reachable alive nearby: the remainder are
+			-- dead or stuck/blacklisted. Cool the place down and hunt somewhere else.
+			zf.placeSkip = zf.placeSkip or {}
+			zf.placeSkip[p.inst] = now + 45
+			zf.placeInst = nil
+			zf.placeWait = 0
+			farmSetStatus(p.title .. ": remaining zombies unreachable, trying another place")
+			return
 		end
 		farmSetStatus("waiting for zombies at " .. p.title .. " [" .. p.state .. ", left " .. tostring(p.left) .. "]")
 	end
@@ -9087,6 +9132,10 @@ registerFeature("Zombie Auto Farm", {
 		zf.noLosTime = 0
 		zf.avoidSign = 1
 		zf.avoiding = false
+		zf.placeSkip = nil
+		zf.dmgTarget = nil
+		zf.dmgSig = nil
+		zf.dmgShots = nil
 		if zf.lootHold then
 			local p = zf.lootHold.prompt
 			if p then pcall(function() p:InputHoldEnd() end) end
