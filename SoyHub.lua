@@ -8674,10 +8674,12 @@ local function farmClearShot(origin, targetPos, ignoreList)
 	return hit.Distance >= dist - 1.2
 end
 
--- Horizontal obstacle probe used by farm movement. The game's solid scenery (racks, crates,
--- shack walls) blocks walking but the downward ground ray never sees it, so every step also
--- tests two low rays against the world (never against characters / zombies / fx / loot).
-local function farmPathClear(char, pos, tx, tz, len)
+-- Walk-path probe used by farm movement: one ray from knee height here to knee height at the
+-- destination. The game's solid scenery (racks, crates, shack walls) blocks walking but the
+-- downward ground ray never sees it, while flat horizontal rays at fixed height wrongly block
+-- gentle terrain slopes (climbing out of the lake basin, hills). A knee-to-knee ray clears
+-- slopes and still catches walls/crates that stick up above leg height.
+local function farmPathClear(char, pos, tx, tz, len, destGroundY)
 	local rp = zf.horizRP
 	if not rp then
 		rp = RaycastParams.new()
@@ -8691,12 +8693,13 @@ local function farmPathClear(char, pos, tx, tz, len)
 		if f then ex[#ex + 1] = f end
 	end
 	rp.FilterDescendantsInstances = ex
-	local dx, dz = tx * len, tz * len
-	for _, oy in ipairs({ -0.55, -1.75 }) do
-		local hit = Workspace:Raycast(Vector3.new(pos.X, pos.Y + oy, pos.Z), Vector3.new(dx, 0, dz), rp)
-		if hit then return false end
-	end
-	return true
+	local from = Vector3.new(pos.X, pos.Y - 1.0, pos.Z)
+	local to = Vector3.new(pos.X + tx * len, (destGroundY or (pos.Y - 3.25)) + 2.3, pos.Z + tz * len)
+	local dir = to - from
+	local hit = Workspace:Raycast(from, dir, rp)
+	if not hit then return true end
+	-- a hit right at the destination is just the ground we are stepping onto
+	return hit.Distance >= dir.Magnitude - 1.2
 end
 
 -- Incremental CFrame ground stepping (16-stud single teleports rubber-band; <= ~10 studs every 0.22s
@@ -8745,8 +8748,11 @@ local function farmMoveToward(root, char, targetPos, stopDist, dt)
 			end
 			local nx, nz = pos.X + tx * tryLen, pos.Z + tz * tryLen
 			local gy, mat = farmGroundY(char, nx, pos.Y, nz)
-			-- Terrain water (lake/river) reads as solid Water material: never step into it.
-			if gy and mat ~= Enum.Material.Water and farmPathClear(char, pos, tx, tz, tryLen) then
+			-- Never step off a ledge deeper than ~4.5 studs (lake basins, ditches) or into
+			-- Water terrain; both read as normal "ground" to the downward ray.
+			local curGround = pos.Y - 3.25
+			if gy and mat ~= Enum.Material.Water and gy >= curGround - 4.5
+				and farmPathClear(char, pos, tx, tz, tryLen, gy) then
 				cf = CFrame.new(nx, gy + 3.25, nz)
 				picked = ang
 				break
