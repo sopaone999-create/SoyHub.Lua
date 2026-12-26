@@ -8406,7 +8406,10 @@ local function farmWeaponLabel(id)
 end
 
 -- Only hotbar pockets (Items.HotbarSize = 5) can be selected with the game's own SelectSlot.
--- Empty-mag guns are heavily down-ranked so a loaded backup auto-swaps in instead of dry-firing.
+-- A gun with an empty mag but reserve ammo keeps its full score (the farm reloads it and keeps
+-- firing); the old empty-mag penalty made Auto Best swap away from the HK416 to a nearly empty
+-- M82 mid-reload and back again (slot-swap thrash, reloads wasted). Only fully dry guns
+-- (mag + reserve = 0) are skipped, so a loaded backup still auto-swaps in when the main is dry.
 local function farmPickAutoBest(pockets, hotbar, curNum)
 	local bestSlot, bestId, bestScore = nil, nil, -1
 	local curScore = -1
@@ -8419,7 +8422,6 @@ local function farmPickAutoBest(pockets, hotbar, curNum)
 			local ammo = mag + res
 			if ammo > 0 then
 				local score = farmDps(cfg) + math.min(ammo, 400) * 0.015
-				if mag <= 0 then score *= 0.25 end
 				if i == curNum then curScore = score end
 				if score > bestScore then bestScore = score; bestSlot = i; bestId = p.Id end
 			end
@@ -9026,10 +9028,10 @@ local function farmTick(dt, f)
 	local reserve = tonumber(curPocket.Reserve) or 0
 	local reloading = STATE.isReloadingActive(ctrl)
 	if reloading and mag > 0 then
-		if not STATE.cancelReloadForFire(ctrl) then
-			farmSetStatus("cancelling reload...")
-			return
-		end
+		-- ammo was just credited and the reload timer is wrapping up: let it finish instead of
+		-- cancelling (a cancel round-trip here could bounce the magazine back to 0).
+		farmSetStatus("finishing reload...")
+		return
 	end
 	-- respawned inside the plot yard with the front gate shut? unlocking + walking out comes
 	-- before hunting: zombies outside the fence can never be reached from in here.
