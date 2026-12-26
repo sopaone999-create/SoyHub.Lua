@@ -8969,6 +8969,10 @@ local function farmTick(dt, f)
 		local bodies = farmLootTargets(root.Position, math.max(searchRange, 420))
 		local body = bodies[1]
 		if body then
+			if zf.lootHold or zf.lootPending then
+				farmSetStatus("searching " .. body.kind .. " body...")
+				return
+			end
 			if body.dist > 3.2 then
 				farmMoveToward(root, char, body.part.Position, 2.6, dt)
 				farmSetStatus("looting: walking to " .. body.kind .. " body (" .. math.floor(body.dist) .. "m)")
