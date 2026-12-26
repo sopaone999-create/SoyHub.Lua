@@ -8713,11 +8713,18 @@ end
 
 -- Camera-aimed nativeFire: the game's real WeaponController fire closure. internalFire keeps the
 -- scoped Fire hook out of zombie shots (Silent Aim targets players only) and the camera is restored.
+-- Bullets start at the character's Head in third person and travel along the camera LookVector,
+-- so the look direction must come FROM the real shot origin (head) - looking from the offset
+-- camera position at the target leaves a 4-5 stud parallax miss on distant zombies.
 local function farmAimAndFire(part)
 	local camNow = getCamera()
 	if not camNow or not part or not part.Parent then return false end
 	local oldCF = camNow.CFrame
-	camNow.CFrame = CFrame.lookAt(oldCF.Position, part.Position)
+	local origin = (type(getShotOrigin) == "function" and getShotOrigin()) or oldCF.Position
+	local dir = part.Position - origin
+	if dir.Magnitude > 0.1 then
+		camNow.CFrame = CFrame.lookAt(oldCF.Position, oldCF.Position + dir)
+	end
 	STATE.internalFire = true
 	local ok = pcall(nativeFire)
 	STATE.internalFire = false
@@ -9250,7 +9257,13 @@ local function swapAimFire(part)
 	local cam = getCamera()
 	if not cam or not part or not part.Parent then return false end
 	local oldCF = cam.CFrame
-	cam.CFrame = CFrame.lookAt(oldCF.Position, part.Position)
+	-- Aim the look direction from the real shot origin (head in third person) so parallax
+	-- between the offset camera and the muzzle never pulls shots off the target.
+	local origin = (type(getShotOrigin) == "function" and getShotOrigin()) or oldCF.Position
+	local dir = part.Position - origin
+	if dir.Magnitude > 0.1 then
+		cam.CFrame = CFrame.lookAt(oldCF.Position, oldCF.Position + dir)
+	end
 	-- No internalFire here: with Silent Aim / Insta Hit combos active the scoped Fire hook
 	-- rewrites these shots onto the acquired target; without them nativeFire uses this camera aim.
 	local ok = pcall(nativeFire)
