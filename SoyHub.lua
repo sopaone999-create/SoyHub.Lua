@@ -9358,6 +9358,9 @@ local function farmTick(dt, f)
 			zf.target = zentry.z
 			zf.targetAlive = true
 			zf.noLosTime = 0
+			zf.noLosTarget = nil
+			zf.noLosBest = nil
+			zf.noLosSince = nil
 		end
 		local z = zentry.z
 		local kind = tostring(z:GetAttribute("Kind") or "Zombie")
