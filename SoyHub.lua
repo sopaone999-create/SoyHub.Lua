@@ -8835,10 +8835,6 @@ local function farmGateAssist(root, char, O, hex, dt, now)
 	if not ll and not lr then return false end
 	local locked = ll ~= nil and ll:GetAttribute("Locked") == true
 	local open = (lr ~= nil and lr:GetAttribute("Open") == true) or (ll ~= nil and ll:GetAttribute("Open") == true)
-	if open then
-		zf.gateExit = nil
-		return false
-	end
 	local buildings = plot:FindFirstChild("Buildings")
 	local house = buildings and buildings:FindFirstChild("House")
 	if not house then return false end
@@ -8850,11 +8846,20 @@ local function farmGateAssist(root, char, O, hex, dt, now)
 	ox, oz = ox / om, oz / om -- outward: from the house toward the gate and out through it
 	local pos = root.Position
 	local side = (pos.X - gatePos.X) * ox + (pos.Z - gatePos.Z) * oz -- > 0 outside, < 0 inside the yard
-	if side > 1.5 then
+	local gx, gz = gatePos.X, gatePos.Z
+	local through = Vector3.new(gx + ox * 17, 0, gz + oz * 17)
+	local ge = zf.gateExit
+	if ge and ge.phase == "through" then
+		-- mid-exit: keep steering to the outside point until we are clearly past the fence line
+		if side > 7 then zf.gateExit = nil; return false end
+		farmMoveToward(root, char, through, 2.5, dt)
+		farmSetStatus("leaving plot through the front gate...")
+		return true
+	end
+	if open or side > 1.5 then
 		zf.gateExit = nil
 		return false
 	end
-	local gx, gz = gatePos.X, gatePos.Z
 	local flatGate = math.sqrt((pos.X - gx) * (pos.X - gx) + (pos.Z - gz) * (pos.Z - gz))
 	if flatGate > 260 then return false end
 	if locked and now >= (zf.gateUnlockAt or 0) and not zf.gateBusy then
@@ -8870,7 +8875,6 @@ local function farmGateAssist(root, char, O, hex, dt, now)
 			end)
 		end
 	end
-	local ge = zf.gateExit
 	if not ge then ge = { phase = "approach" }; zf.gateExit = ge end
 	if ge.phase == "approach" then
 		if flatGate <= 3.2 then
@@ -8891,7 +8895,6 @@ local function farmGateAssist(root, char, O, hex, dt, now)
 			return true
 		end
 	end
-	local through = Vector3.new(gx + ox * 17, 0, gz + oz * 17)
 	farmMoveToward(root, char, through, 2.5, dt)
 	farmSetStatus("leaving plot through the front gate...")
 	if side > 7 then zf.gateExit = nil end
