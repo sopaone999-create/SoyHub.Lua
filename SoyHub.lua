@@ -9359,8 +9359,8 @@ local function farmTick(dt, f)
 			zf.targetAlive = true
 			zf.noLosTime = 0
 			zf.noLosTarget = nil
-			zf.noLosBest = nil
 			zf.noLosSince = nil
+			zf.noLosInitDist = nil
 		end
 		local z = zentry.z
 		local kind = tostring(z:GetAttribute("Kind") or "Zombie")
@@ -9454,6 +9454,8 @@ local function farmTick(dt, f)
 			return
 		end
 		zf.noLosTime = 0
+		zf.noLosTarget = nil
+		zf.noLosSince = nil
 		zf.pendingCF = nil
 		zf.stepTimer = 0
 		local equipWait = (tonumber(curCfg.EquipTime) or 0.45) + 0.12
