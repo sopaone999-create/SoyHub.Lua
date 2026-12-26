@@ -2487,6 +2487,43 @@ end
 
 local optionKinds = { Toggle = true, Dropdown = true, Slider = true, Button = true, Colorpicker = true, Keybind = true }
 local normalizeSpacing
+
+-- Maclib hard-codes the slider value box to 41px, so 3+ digit values with a suffix get clipped
+-- ("280 studs" only showed "0 studs", "40 studs/s" only "studs/s", "20000 studs" -> "0 studs").
+-- Size the box to the text with room for up to 4-digit numbers (what the probe measures), and
+-- re-fit whenever the text changes. The slider bar sits in the same right-aligned UIListLayout,
+-- so it slides left by the same amount on its own.
+local function sizeSliderValueBox(d)
+	if not d or not d.Parent then return end
+	local txt = tostring(d.Text or "")
+	local probe, longest = txt, 0
+	for run in string.gmatch(txt, "%d+") do
+		if #run > longest then longest = #run end
+	end
+	if longest > 0 then
+		probe = string.gsub(txt, "%d+", string.rep("8", math.max(3, longest)))
+	end
+	local w = 41
+	local ok, sz = pcall(function()
+		return TextService:GetTextSize(probe, 11, d.Font, Vector2.new(2000, 80))
+	end)
+	if ok and sz and sz.X then
+		w = math.clamp(math.ceil(sz.X) + 10, 41, 86)
+	end
+	setIfChanged(d, "Size", UDim2.fromOffset(w, 21))
+end
+
+local function ensureSliderValueFits(d)
+	if not d or d:GetAttribute("SoyHubFitHook") then return end
+	d:SetAttribute("SoyHubFitHook", true)
+	pcall(function()
+		d:GetPropertyChangedSignal("Text"):Connect(function()
+			if STATE.styleBusy then return end
+			pcall(sizeSliderValueBox, d)
+		end)
+	end)
+end
+
 local function normalizeElementLayout(base)
 	-- single pass: padding, centered text, row alignment, sharp dividers
 	for _, d in ipairs(base:GetDescendants()) do
