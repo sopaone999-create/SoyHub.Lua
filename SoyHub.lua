@@ -9632,6 +9632,9 @@ registerFeature("Zombie Auto Farm", {
 		zf.placeWait = 0
 		zf.blacklist = nil
 		zf.noLosTime = 0
+		zf.noLosTarget = nil
+		zf.noLosSince = nil
+		zf.noLosInitDist = nil
 		zf.avoidSign = 1
 		zf.avoiding = false
 		zf.placeSkip = nil
