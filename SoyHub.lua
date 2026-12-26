@@ -8923,6 +8923,12 @@ local function farmTick(dt, f)
 	local searchRange = math.clamp(tonumber(OPTS.zfarmSearchRange) or 280, 60, 800)
 	local zlist = farmScanZombies(root.Position, searchRange)
 	local killRange = math.clamp(tonumber(OPTS.zfarmKillRange) or 32, 15, 90)
+	-- Only chase zombies close by: long-distance travel belongs to the InfestedPlace router
+	-- (straight-line stepping after a zombie 100+ studs away walks into lakes and fences).
+	local huntRange = math.min(searchRange, math.max(killRange + 30, 95))
+	for i = #zlist, 1, -1 do
+		if zlist[i].dist > huntRange then table.remove(zlist, i) end
+	end
 	-- Zombies that stay behind solid cover (a rack, fence or shack wall the ground ray never
 	-- sees) are blacklisted briefly so the farm can slide around or pick another one instead
 	-- of dry-hunting at "no LOS" forever.
@@ -9019,7 +9025,15 @@ local function farmTick(dt, f)
 			-- Solid scenery between us and the target: walk on it (farmMoveToward swings the
 			-- step sideways around blockers) until we have line of sight or are right next to it.
 			local stop = los and math.max(12, killRange - 3) or 3.2
-			farmMoveToward(root, char, zentry.root.Position, stop, dt)
+			local _, _, stuck = farmMoveToward(root, char, zentry.root.Position, stop, dt)
+			if stuck then
+				bl[z] = now + 25
+				zf.target = nil
+				zf.targetAlive = false
+				zf.dmgTarget = nil
+				farmSetStatus("skipping " .. kind .. " (can't reach)")
+				return
+			end
 			farmSetStatus("hunting " .. kind .. " (" .. math.floor(dist) .. "m" .. (los and "" or ", no LOS") .. ")")
 			return
 		end
@@ -9073,7 +9087,13 @@ local function farmTick(dt, f)
 				return
 			end
 			if body.dist > 3.2 then
-				farmMoveToward(root, char, body.part.Position, 2.6, dt)
+				local _, _, stuck = farmMoveToward(root, char, body.part.Position, 2.6, dt)
+				if stuck then
+					zf.lootSkip = zf.lootSkip or {}
+					zf.lootSkip[body.z] = now + 25
+					farmSetStatus("looting: can't reach " .. body.kind .. " body, skipping it")
+					return
+				end
 				farmSetStatus("looting: walking to " .. body.kind .. " body (" .. math.floor(body.dist) .. "m)")
 				return
 			end
@@ -9109,7 +9129,15 @@ local function farmTick(dt, f)
 	local stopDist = p.state == "Awake" and math.min(wakeDist, 42) or wakeDist
 	if p.dist > stopDist + 1.5 then
 		zf.placeWait = 0
-		farmMoveToward(root, char, p.center, stopDist, dt)
+		local _, _, stuck = farmMoveToward(root, char, p.center, stopDist, dt)
+		if stuck then
+			zf.placeSkip = zf.placeSkip or {}
+			zf.placeSkip[p.inst] = now + 30
+			zf.placeInst = nil
+			zf.moveWatch = nil
+			farmSetStatus("can't reach " .. p.title .. "; trying another place")
+			return
+		end
 		farmSetStatus("moving to " .. p.title .. " [" .. p.state .. "] (" .. math.floor(p.dist) .. "m)")
 	else
 		zf.placeWait = (zf.placeWait or 0) + dt
@@ -9166,6 +9194,10 @@ registerFeature("Zombie Auto Farm", {
 		zf.avoidSign = 1
 		zf.avoiding = false
 		zf.placeSkip = nil
+		zf.lootSkip = nil
+		zf.moveWatch = nil
+		zf.avoidFlipAt = 0
+		zf.stuckSteps = 0
 		zf.dmgTarget = nil
 		zf.dmgSig = nil
 		zf.dmgShots = nil
