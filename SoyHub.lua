@@ -8825,7 +8825,6 @@ local function farmTick(dt, f)
 	if p.dist > stopDist + 1.5 then
 		zf.placeWait = 0
 		farmMoveToward(root, char, p.center, stopDist, dt)
-		if zf.blockedSlot or note then end
 		farmSetStatus("moving to " .. p.title .. " [" .. p.state .. "] (" .. math.floor(p.dist) .. "m)")
 	else
 		zf.placeWait = (zf.placeWait or 0) + dt
