@@ -9647,6 +9647,7 @@ function clearEsp()
 	hideDrawGroup("ESP")
 	hideDrawGroup("LOOT")
 	hideDrawGroup("CROSS")
+	hideDrawGroup("ZESP")
 	for _, h in pairs(chamsHighlights) do pcall(function() h:Destroy() end) end
 	table.clear(chamsHighlights)
 	for _, h in ipairs(STATE.featureDrawings) do
@@ -10837,6 +10838,216 @@ registerFeature("Custom Crosshair & Hit Marker", {
 	end,
 	tick = updateCrosshair,
 })
+
+;(function() -- Zombie ESP (Outskirts): own scope keeps main chunk registers low
+makeHeader(visualRight, "zombie esp")
+makeHint(visualRight, "zombie esp (outskirts)", "Draws live zombies at your plot: box, kind + level, real health bar (zombie Health attribute), distance, tracers. Highlighted = visible, red = behind cover.")
+
+function updateZombieEsp()
+	local now = os.clock()
+	if now - (STATE.zespLast or 0) < 0.03 then return end
+	STATE.zespLast = now
+	local c = getCamera()
+	local pool = drawPool()["ZESP"]
+	local function hideAll()
+		if not pool then return end
+		for _, d in pairs(pool) do pcall(function() d.Visible = false end) end
+	end
+	if not c then hideAll() return end
+	local folder = Workspace:FindFirstChild("Zombies")
+	local myChar = getChar()
+	local myRoot = getRoot()
+	if not folder or not myRoot then hideAll() return end
+	local pal = getVisualPalette()
+	local font = getVisualFont(appearance.espFont)
+	local boxStyle = tostring(OPTS.zespBoxStyle or "Corner")
+	local maxDist = math.clamp(tonumber(OPTS.zespRange) or 500, 30, 3000)
+	local visBox = Color3.fromRGB(255, 176, 72)
+	local hidBox = Color3.fromRGB(255, 88, 88)
+	local visText = Color3.fromRGB(255, 236, 200)
+	local hidText = Color3.fromRGB(255, 190, 190)
+	local visDist = Color3.fromRGB(255, 214, 150)
+	local hidDist = Color3.fromRGB(255, 170, 170)
+	local hpGood = Color3.fromRGB(90, 255, 150)
+	local hpBad = Color3.fromRGB(255, 80, 90)
+	local used = {}
+	local idx = 0
+	local vpSize = c.ViewportSize
+	local camPos = c.CFrame.Position
+	local keyMap = STATE.zespKeys
+	if not keyMap then keyMap = setmetatable({}, { __mode = "k" }); STATE.zespKeys = keyMap end
+	local bodyCache = STATE.zespBodyCache
+	if not bodyCache then bodyCache = setmetatable({}, { __mode = "k" }); STATE.zespBodyCache = bodyCache end
+	local boxThick = math.max(1, math.min(2, (pal and pal.thickness) or 1))
+	for _, z in ipairs(folder:GetChildren()) do
+		if z:IsA("Model") and zombieIsAlive(z) then
+			local root = zombieRootPart(z)
+			if root then
+				local dist = (root.Position - camPos).Magnitude
+				if dist <= maxDist then
+					local headPart = z:FindFirstChild("Head")
+					local headPos = (headPart and headPart:IsA("BasePart")) and headPart.Position or (root.Position + Vector3.new(0, 2, 0))
+					local topVp, inTop = c:WorldToViewportPoint(headPos + Vector3.new(0, 0.35, 0))
+					local botVp, inBot = c:WorldToViewportPoint(root.Position - Vector3.new(0, 2.75, 0))
+					if inTop and inBot and topVp.Z > 0 and botVp.Z > 0 then
+						idx += 1
+						local id = keyMap[z]
+						if not id then id = idx; keyMap[z] = id end
+						local key = "z" .. tostring(id) .. "_"
+						local minX, minY = math.min(topVp.X, botVp.X) - 7, math.min(topVp.Y, botVp.Y) - 5
+						local maxX, maxY = math.max(topVp.X, botVp.X) + 7, math.max(topVp.Y, botVp.Y) + 5
+						local rootPos = root.Position
+						local cached = bodyCache[z]
+						if not cached or now - cached.t > 1.0 then
+							local parts = {}
+							for _, d in ipairs(z:GetDescendants()) do
+								if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" and d.Transparency < 0.9 then
+									if (d.Position - rootPos).Magnitude <= 5.5 then parts[#parts + 1] = d end
+								end
+							end
+							cached = { parts = parts, t = now }
+							bodyCache[z] = cached
+						end
+						for _, part in ipairs(cached.parts) do
+							local vp, on = c:WorldToViewportPoint(part.Position)
+							if on and vp.Z > 0 then
+								local pd = math.max(1, (camPos - part.Position).Magnitude)
+								local pad = math.clamp(part.Size.Magnitude * 42 / pd, 1, 9)
+								if vp.X - pad < minX then minX = vp.X - pad end
+								if vp.X + pad > maxX then maxX = vp.X + pad end
+								if vp.Y - pad < minY then minY = vp.Y - pad end
+								if vp.Y + pad > maxY then maxY = vp.Y + pad end
+							end
+						end
+						local h = math.clamp(maxY - minY, 22, 420)
+						local w = math.clamp(maxX - minX, 12, 180)
+						local cx, cy = (minX + maxX) * 0.5, (minY + maxY) * 0.5
+						local x0, x1, y0, y1 = cx - w * 0.5, cx + w * 0.5, cy - h * 0.5, cy + h * 0.5
+						local visible = true
+						if type(raycastVisible) == "function" then
+							local list = { z }
+							if myChar then list[#list + 1] = myChar end
+							visible = raycastVisible(camPos, headPos, list)
+						end
+						local bcol = visible and visBox or hidBox
+						local ncol = visible and visText or hidText
+						local dcol = visible and visDist or hidDist
+						-- box styles identical to Player ESP
+						if boxStyle == "Corner" then
+							local g = math.clamp(math.min(w, h) * 0.22, 5, 14)
+							local segs = {
+								{ Vector2.new(x0, y0 + g), Vector2.new(x0, y0), Vector2.new(x0 + g, y0) },
+								{ Vector2.new(x1 - g, y0), Vector2.new(x1, y0), Vector2.new(x1, y0 + g) },
+								{ Vector2.new(x0, y1 - g), Vector2.new(x0, y1), Vector2.new(x0 + g, y1) },
+								{ Vector2.new(x1 - g, y1), Vector2.new(x1, y1), Vector2.new(x1, y1 - g) },
+							}
+							for si, pts in ipairs(segs) do
+								for pi = 1, 2 do
+									local k = key .. "c" .. si .. pi
+									setDraw(getDraw("ZESP", k, "Line"), {
+										From = pts[pi], To = pts[pi + 1], Color = bcol,
+										Thickness = boxThick, Transparency = 0,
+									})
+									used[k] = true
+								end
+							end
+						elseif boxStyle == "Full" or boxStyle == "Double" then
+							local k = key .. "box"
+							setDraw(getDraw("ZESP", k, "Square"), {
+								Position = Vector2.new(x0, y0), Size = Vector2.new(w, h),
+								Color = bcol, Thickness = boxThick, Filled = false, Transparency = 0,
+							})
+							used[k] = true
+							if boxStyle == "Double" then
+								local k2 = key .. "box2"
+								setDraw(getDraw("ZESP", k2, "Square"), {
+									Position = Vector2.new(x0 + 2, y0 + 2), Size = Vector2.new(math.max(2, w - 4), math.max(2, h - 4)),
+									Color = bcol:Lerp(Color3.new(1, 1, 1), 0.35), Thickness = 1, Filled = false, Transparency = 0,
+								})
+								used[k2] = true
+							end
+						elseif boxStyle == "Minimal" then
+							local k1, k2 = key .. "m1", key .. "m2"
+							setDraw(getDraw("ZESP", k1, "Line"), { From = Vector2.new(x0, y0), To = Vector2.new(x1, y0), Color = bcol, Thickness = boxThick, Transparency = 0 })
+							setDraw(getDraw("ZESP", k2, "Line"), { From = Vector2.new(x0, y1), To = Vector2.new(x1, y1), Color = bcol, Thickness = boxThick, Transparency = 0 })
+							used[k1] = true
+							used[k2] = true
+						end
+						local hpRatio = math.clamp(tonumber(z:GetAttribute("Health")) or 1, 0, 1)
+						if OPTS.zespHealthBar ~= false and boxStyle ~= "None" then
+							local kT, kF = key .. "hpt", key .. "hpf"
+							setDraw(getDraw("ZESP", kT, "Square"), {
+								Position = Vector2.new(x0 - 8, y0), Size = Vector2.new(3, h),
+								Color = Color3.fromRGB(10, 12, 16), Filled = true, Thickness = 1, Transparency = 0,
+							})
+							setDraw(getDraw("ZESP", kF, "Square"), {
+								Position = Vector2.new(x0 - 8, y0 + h * (1 - hpRatio)), Size = Vector2.new(3, math.max(1, h * hpRatio)),
+								Color = hpBad:Lerp(hpGood, hpRatio), Filled = true, Thickness = 1, Transparency = 0,
+							})
+							used[kT] = true
+							used[kF] = true
+						end
+						local labelY = y0 - 14
+						if OPTS.zespName ~= false and boxStyle ~= "None" then
+							local kind = tostring(z:GetAttribute("Kind") or "Zombie")
+							local lvl = tonumber(z:GetAttribute("Level")) or 0
+							local k = key .. "name"
+							setDraw(getDraw("ZESP", k, "Text"), {
+								Text = kind .. " Lv" .. tostring(lvl) .. "  " .. math.floor(hpRatio * 100) .. "%",
+								Position = Vector2.new(cx, labelY), Color = ncol, Size = 12, Font = font,
+								Outline = true, OutlineColor = Color3.new(0, 0, 0), Center = true, Transparency = 0,
+							})
+							used[k] = true
+							labelY -= 13
+						end
+						if OPTS.zespDistance ~= false then
+							local k = key .. "dist"
+							setDraw(getDraw("ZESP", k, "Text"), {
+								Text = math.floor(dist + 0.5) .. "m", Position = Vector2.new(cx, y1 + 4),
+								Color = dcol, Size = 10, Font = font, Outline = true, OutlineColor = Color3.new(0, 0, 0),
+								Center = true, Transparency = 0,
+							})
+							used[k] = true
+						end
+						if OPTS.zespTracers == true then
+							local k = key .. "tracer"
+							setDraw(getDraw("ZESP", k, "Line"), {
+								From = Vector2.new(vpSize.X * 0.5, vpSize.Y), To = Vector2.new(cx, y1),
+								Color = bcol, Thickness = 1, Transparency = 0,
+							})
+							used[k] = true
+						end
+					end
+				end
+			end
+		end
+	end
+	for key, d in pairs(drawPool()["ZESP"] or {}) do
+		if not used[key] then pcall(function() d.Visible = false end) end
+	end
+end
+
+registerFeature("Zombie ESP", {
+	name = "Zombie ESP", section = visualRight, icon = ICON.esp,
+	mode = "Toggle",
+	apply = function(on) hideDrawGroup("ZESP") end,
+	tick = function() updateZombieEsp() end,
+})
+visualRight:Dropdown({
+	Name = "Zombie Box Style", Search = false, Multi = false, Required = true,
+	Options = { "Corner", "Full", "Double", "Minimal", "None" }, Default = 1,
+	Callback = function(v) OPTS.zespBoxStyle = v end,
+}, "ZEspBoxStyle")
+visualRight:Toggle({ Name = "Zombie Name + Level", Default = OPTS.zespName, Callback = function(v) OPTS.zespName = v end }, "ZEspName")
+visualRight:Toggle({ Name = "Zombie Health Bar", Default = OPTS.zespHealthBar, Callback = function(v) OPTS.zespHealthBar = v end }, "ZEspHealthBar")
+visualRight:Toggle({ Name = "Zombie Distance", Default = OPTS.zespDistance, Callback = function(v) OPTS.zespDistance = v end }, "ZEspDistance")
+visualRight:Toggle({ Name = "Zombie Tracers", Default = OPTS.zespTracers, Callback = function(v) OPTS.zespTracers = v end }, "ZEspTracers")
+visualRight:Slider({
+	Name = "Zombie ESP Range", Default = OPTS.zespRange, Minimum = 50, Maximum = 2000,
+	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
+	Callback = function(v) OPTS.zespRange = v end,
+}, "ZEspRange")
+end)()
 
 makeHeader(visualRight, "chams & styles")
 makeHint(visualRight, "chams", "Full-character coverage: custom outfits, Body1/Body2 clothes, accessories & carried gear.")
