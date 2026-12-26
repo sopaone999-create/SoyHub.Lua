@@ -8632,6 +8632,39 @@ local function farmLootTargets(rootPos, range)
 	return list
 end
 
+-- Line-of-sight ray for farming only. raycastVisible() short-circuits to true while the PvP
+-- Wallbang option is on, which would make the farm shoot walls whenever a combo is active, so
+-- farm LOS always runs its own bullet-like raycast (same filter as the game's bullet ray).
+local function farmClearShot(origin, targetPos, ignoreList)
+	local rp = zf.losRP
+	if not rp then
+		rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.IgnoreWater = true
+		pcall(function()
+			if PhysicsService:IsCollisionGroupRegistered("Bullet") then rp.CollisionGroup = "Bullet" end
+		end)
+		zf.losRP = rp
+	end
+	local list = {}
+	for _, nm in ipairs({ "Effects", "Loot", "Zones" }) do
+		local f = Workspace:FindFirstChild(nm)
+		if f then list[#list + 1] = f end
+	end
+	local ch = LocalPlayer and LocalPlayer.Character
+	if ch then list[#list + 1] = ch end
+	if ignoreList then
+		for _, v in ipairs(ignoreList) do if v then list[#list + 1] = v end end
+	end
+	rp.FilterDescendantsInstances = list
+	local dir = targetPos - origin
+	local dist = dir.Magnitude
+	if dist < 0.01 then return true end
+	local hit = Workspace:Raycast(origin, dir, rp)
+	if not hit then return true end
+	return hit.Distance >= dist - 1.2
+end
+
 -- Horizontal obstacle probe used by farm movement. The game's solid scenery (racks, crates,
 -- shack walls) blocks walking but the downward ground ray never sees it, so every step also
 -- tests two low rays against the world (never against characters / zombies / fx / loot).
