@@ -8362,8 +8362,9 @@ local function farmGroundY(char, x, fromY, z)
 	end
 	rp.FilterDescendantsInstances = ex
 	rp.IgnoreWater = true
-	local hit = Workspace:Raycast(Vector3.new(x, fromY + 5, z), Vector3.new(0, -45, 0), rp)
-	return hit and hit.Position.Y or nil
+	local hit = Workspace:Raycast(Vector3.new(x, fromY + 8, z), Vector3.new(0, -60, 0), rp)
+	if not hit then return nil end
+	return hit.Position.Y, hit.Material, hit.Instance
 end
 
 local function farmHotbarSize()
@@ -8610,8 +8611,15 @@ local function farmLootTargets(rootPos, range)
 	local folder = Workspace:FindFirstChild("Zombies")
 	local list = {}
 	if not folder then return list end
+	local now = os.clock()
+	local skip = zf.lootSkip
+	if skip then
+		for k, untilT in pairs(skip) do
+			if now >= untilT or not k.Parent then skip[k] = nil end
+		end
+	end
 	for _, z in ipairs(folder:GetChildren()) do
-		if z:IsA("Model") and z:GetAttribute("Searched") ~= true then
+		if z:IsA("Model") and z:GetAttribute("Searched") ~= true and not (skip and skip[z] and now < skip[z]) then
 			local h = z:GetAttribute("Health")
 			local dead = (h ~= nil and (tonumber(h) or 0) <= 0) or z:GetAttribute("Fallen") ~= nil
 			if dead then
@@ -8694,14 +8702,33 @@ end
 -- Incremental CFrame ground stepping (16-stud single teleports rubber-band; <= ~10 studs every 0.22s
 -- with a brief CFrame re-assert works, verified live at the plot). When the straight line is
 -- blocked by scenery the step angle swings sideways (same side first, so it slides around the
--- obstacle instead of grinding into it), with a shorter fallback step for tight gaps.
+-- obstacle instead of grinding into it), with a shorter fallback step for tight gaps. Water
+-- voxels (lake/river) are never valid footing, and 8s without net progress reports "stuck" so
+-- callers can drop a wall-shooting target or route to a different InfestedPlace.
 local function farmMoveToward(root, char, targetPos, stopDist, dt)
+	local now = os.clock()
 	local pos = root.Position
 	local dx, dz = targetPos.X - pos.X, targetPos.Z - pos.Z
 	local d = math.sqrt(dx * dx + dz * dz)
-	if d <= stopDist + 0.5 or d < 0.01 then return false, d end
+	local stuckNow = false
+	local mw = zf.moveWatch
+	if not mw then
+		zf.moveWatch = { x = pos.X, z = pos.Z, t = now, stuck = 0 }
+	elseif now - mw.t >= 4.0 then
+		if math.abs(pos.X - mw.x) + math.abs(pos.Z - mw.z) < 4 then
+			mw.stuck = (mw.stuck or 0) + 1
+		else
+			mw.stuck = 0
+		end
+		mw.x, mw.z, mw.t = pos.X, pos.Z, now
+		stuckNow = (mw.stuck or 0) >= 2
+	end
+	if d <= stopDist + 0.5 or d < 0.01 then
+		zf.moveWatch = nil
+		return false, d, false
+	end
 	zf.stepTimer = (zf.stepTimer or 0) - dt
-	if zf.stepTimer > 0 then return false, d end
+	if zf.stepTimer > 0 then return false, d, stuckNow end
 	local speed = math.clamp(tonumber(OPTS.zfarmSpeed) or 40, 8, 80)
 	local stepLen = math.clamp(speed * STEP_INTERVAL, 3, 15)
 	if stepLen > d - stopDist then stepLen = math.max(0.8, d - stopDist) end
@@ -8717,8 +8744,9 @@ local function farmMoveToward(root, char, targetPos, stopDist, dt)
 				tx, tz = ux * cs - uz * sn, ux * sn + uz * cs
 			end
 			local nx, nz = pos.X + tx * tryLen, pos.Z + tz * tryLen
-			local gy = farmGroundY(char, nx, pos.Y, nz)
-			if gy and farmPathClear(char, pos, tx, tz, tryLen) then
+			local gy, mat = farmGroundY(char, nx, pos.Y, nz)
+			-- Terrain water (lake/river) reads as solid Water material: never step into it.
+			if gy and mat ~= Enum.Material.Water and farmPathClear(char, pos, tx, tz, tryLen) then
 				cf = CFrame.new(nx, gy + 3.25, nz)
 				picked = ang
 				break
@@ -8729,11 +8757,16 @@ local function farmMoveToward(root, char, targetPos, stopDist, dt)
 	if not cf then
 		zf.stepTimer = 0.1
 		zf.stuckSteps = (zf.stuckSteps or 0) + 1
-		return false, d
+		return false, d, stuckNow or (zf.stuckSteps or 0) >= 14
 	end
 	if picked ~= 0 then
 		zf.avoiding = true
-		if picked * sign < 0 then zf.avoidSign = -sign end
+		-- Keep sliding around the obstacle on the same side; only switch sides after a
+		-- cooldown so the step does not jitter left-right-left in front of a wall.
+		if picked * sign < 0 and now - (zf.avoidFlipAt or 0) > 1.4 then
+			zf.avoidSign = -sign
+			zf.avoidFlipAt = now
+		end
 	else
 		zf.avoiding = false
 	end
@@ -8742,7 +8775,7 @@ local function farmMoveToward(root, char, targetPos, stopDist, dt)
 	zf.pendingAt = os.clock()
 	zf.stepTimer = STEP_INTERVAL
 	zf.steps = (zf.steps or 0) + 1
-	return true, d - stepLen
+	return true, d - stepLen, stuckNow
 end
 
 -- Camera-aimed nativeFire: the game's real WeaponController fire closure. internalFire keeps the
