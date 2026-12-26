@@ -8699,7 +8699,7 @@ local function farmPathClear(char, pos, tx, tz, len, destGroundY)
 	local hit = Workspace:Raycast(from, dir, rp)
 	if not hit then return true end
 	-- a hit right at the destination is just the ground we are stepping onto
-	return hit.Distance >= dir.Magnitude - 1.2
+	return hit.Distance >= dir.Magnitude - 0.8
 end
 
 -- Incremental CFrame ground stepping (16-stud single teleports rubber-band; <= ~10 studs every 0.22s
@@ -8748,10 +8748,11 @@ local function farmMoveToward(root, char, targetPos, stopDist, dt)
 			end
 			local nx, nz = pos.X + tx * tryLen, pos.Z + tz * tryLen
 			local gy, mat = farmGroundY(char, nx, pos.Y, nz)
-			-- Never step off a ledge deeper than ~4.5 studs (lake basins, ditches) or into
-			-- Water terrain; both read as normal "ground" to the downward ray.
+			-- Climb at most ~4 studs per step (walks up banks/slopes in half steps but never
+			-- pops onto roofs/towers); stepping down is always allowed so a tall perch can
+			-- never trap the farm. Water terrain is never valid footing.
 			local curGround = pos.Y - 3.25
-			if gy and mat ~= Enum.Material.Water and gy >= curGround - 4.5
+			if gy and mat ~= Enum.Material.Water and gy <= curGround + 4.0
 				and farmPathClear(char, pos, tx, tz, tryLen, gy) then
 				cf = CFrame.new(nx, gy + 3.25, nz)
 				picked = ang
