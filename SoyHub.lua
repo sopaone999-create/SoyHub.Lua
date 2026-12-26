@@ -9417,11 +9417,16 @@ local function farmTick(dt, f)
 				farmSetStatus("searching " .. body.kind .. " body...")
 				return
 			end
-			if body.dist > 3.2 then
-				local _, _, stuck = farmMoveToward(root, char, body.part.Position, 2.6, dt)
+			-- Walk right up to the body before trying the prompt: ProximityPrompt:InputHoldBegin()
+			-- does nothing while the prompt is not active for us, and a prompt 3-4 studs out with
+			-- the camera looking at the back of a rock never became active (the farm used to sit
+			-- at 4m failing the search every 1.2s forever).
+			if body.dist > 2.4 then
+				local _, _, stuck = farmMoveToward(root, char, body.part.Position, 1.8, dt)
 				if stuck then
 					zf.lootSkip = zf.lootSkip or {}
-					zf.lootSkip[body.z] = now + 25
+					zf.lootSkip[body.z] = now + 45
+					zf.moveWatch = nil
 					farmSetStatus("looting: can't reach " .. body.kind .. " body, skipping it")
 					return
 				end
@@ -9545,6 +9550,7 @@ registerFeature("Zombie Auto Farm", {
 		zf.lootHold = nil
 		zf.lootPending = nil
 		zf.lootNextAt = 0
+		zf.lootFail = nil
 		if on then
 			zf.kills = 0
 			zf.shots = 0
