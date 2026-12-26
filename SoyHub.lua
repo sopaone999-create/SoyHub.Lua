@@ -2503,9 +2503,14 @@ local function sizeSliderValueBox(d)
 	if longest > 0 then
 		probe = string.gsub(txt, "%d+", string.rep("8", math.max(3, longest)))
 	end
+	-- When this runs from the DescendantAdded pass the TextBox still has Maclib's default
+	-- FontFace (d.Font not usable yet), so measure with the hub UI font that will be applied.
+	local font = d.Font
+	local okF, hubFont = pcall(getUIFont, appearance.uiFont)
+	if okF and hubFont then font = hubFont end
 	local w = 41
 	local ok, sz = pcall(function()
-		return TextService:GetTextSize(probe, 11, d.Font, Vector2.new(2000, 80))
+		return TextService:GetTextSize(probe, 11, font, Vector2.new(2000, 80))
 	end)
 	if ok and sz and sz.X then
 		w = math.clamp(math.ceil(sz.X) + 10, 41, 86)
