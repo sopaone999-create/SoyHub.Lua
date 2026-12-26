@@ -44,6 +44,7 @@ local function cleanupOld()
 	end
 	STATE.fontGuards = nil
 	STATE.espBodyCache = nil
+	STATE.zespLastUsed = nil
 	if STATE.styleLoop then pcall(function() STATE.styleLoop:Disconnect() end) end
 	if STATE.bgLoop then pcall(function() STATE.bgLoop:Disconnect() end) end
 	if STATE.ambientLoop then pcall(function() STATE.ambientLoop:Disconnect() end) end
