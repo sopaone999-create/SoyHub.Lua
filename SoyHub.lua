@@ -8783,19 +8783,51 @@ local function farmTick(dt, f)
 			return
 		end
 	end
-	-- ===== zombie acquisition (approaching + nearest first) =====
+	-- ===== zombie acquisition (approaching + nearest first, LOS-aware) =====
 	local searchRange = math.clamp(tonumber(OPTS.zfarmSearchRange) or 280, 60, 800)
 	local zlist = farmScanZombies(root.Position, searchRange)
-	local zentry = zlist[1]
+	local killRange = math.clamp(tonumber(OPTS.zfarmKillRange) or 32, 15, 90)
+	-- Zombies that stay behind solid cover (a rack, fence or shack wall the ground ray never
+	-- sees) are blacklisted briefly so the farm can slide around or pick another one instead
+	-- of dry-hunting at "no LOS" forever.
+	local bl = zf.blacklist
+	if not bl then bl = {}; zf.blacklist = bl end
+	for k, untilT in pairs(bl) do
+		if now >= untilT or not k.Parent or not zombieIsAlive(k) then bl[k] = nil end
+	end
+	local origin = (type(getShotOrigin) == "function" and getShotOrigin()) or (root.Position + Vector3.new(0, 2, 0))
+	local zfolderRef = Workspace:FindFirstChild("Zombies")
+	local function entryLos(e)
+		local p = zombieAimPart(e.z)
+		if not p then return false end
+		if type(raycastVisible) ~= "function" then return true end
+		return raycastVisible(origin, p.Position, zfolderRef and { e.z, zfolderRef } or e.z)
+	end
+	local zentry, zlos = nil, false
+	if #zlist > 0 then
+		local visibleEntry, fallbackEntry = nil, nil
+		for i = 1, math.min(#zlist, 10) do
+			local e = zlist[i]
+			if not bl[e.z] then
+				if not fallbackEntry then fallbackEntry = e end
+				if entryLos(e) then
+					if e.dist <= killRange then zentry = e; zlos = true; break end
+					if not visibleEntry then visibleEntry = e end
+				end
+			end
+		end
+		zentry = zentry or visibleEntry or fallbackEntry or zlist[1]
+		if zentry and not zlos then zlos = entryLos(zentry) end
+	end
 	if zentry then
 		if zf.target ~= zentry.z then
 			zf.target = zentry.z
 			zf.targetAlive = true
+			zf.noLosTime = 0
 		end
 		local z = zentry.z
 		local kind = tostring(z:GetAttribute("Kind") or "Zombie")
 		local dist = zentry.dist
-		local killRange = math.clamp(tonumber(OPTS.zfarmKillRange) or 32, 15, 90)
 		-- ===== ammo / reload / backup swap =====
 		if mag <= 0 then
 			if reloading then
@@ -8828,19 +8860,28 @@ local function farmTick(dt, f)
 		-- ===== engage or close distance =====
 		local part = zombieAimPart(z)
 		if not part then return end
-		local camNow = getCamera()
-		local los = true
-		if camNow and type(raycastVisible) == "function" then
-			los = raycastVisible(camNow.CFrame.Position, part.Position, z)
-		end
+		local los = zlos == true
 		local canShoot = dist <= killRange and los
 		if not canShoot then
-			local stop = los and math.max(12, killRange - 3) or 9
-			if not los and dist <= killRange then stop = 8 end
+			if not los and dist <= 8 then
+				zf.noLosTime = (zf.noLosTime or 0) + dt
+				if zf.noLosTime > 2.0 and #zlist > 1 then
+					bl[z] = now + 5
+					zf.noLosTime = 0
+					zf.target = nil
+					zf.targetAlive = false
+				end
+			else
+				zf.noLosTime = 0
+			end
+			-- Solid scenery between us and the target: walk on it (farmMoveToward swings the
+			-- step sideways around blockers) until we have line of sight or are right next to it.
+			local stop = los and math.max(12, killRange - 3) or 3.2
 			farmMoveToward(root, char, zentry.root.Position, stop, dt)
 			farmSetStatus("hunting " .. kind .. " (" .. math.floor(dist) .. "m" .. (los and "" or ", no LOS") .. ")")
 			return
 		end
+		zf.noLosTime = 0
 		zf.pendingCF = nil
 		zf.stepTimer = 0
 		local equipWait = (tonumber(curCfg.EquipTime) or 0.45) + 0.12
