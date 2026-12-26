@@ -8838,8 +8838,22 @@ local function farmGateAssist(root, char, O, hex, dt, now)
 	local buildings = plot:FindFirstChild("Buildings")
 	local house = buildings and buildings:FindFirstChild("House")
 	if not house then return false end
-	local gatePos = gate:GetPivot().Position
-	local housePos = house:GetPivot().Position
+	-- Gate is a Folder (no GetPivot), so average its BaseParts; House is a Model and has GetPivot.
+	local function pivotPos(inst)
+		if not inst then return nil end
+		local ok, cf = pcall(function() return inst:GetPivot() end)
+		if ok and typeof(cf) == "CFrame" then return cf.Position end
+		if inst:IsA("BasePart") then return inst.Position end
+		local sum, n = Vector3.zero, 0
+		for _, d in ipairs(inst:GetDescendants()) do
+			if d:IsA("BasePart") then sum = sum + d.Position; n = n + 1 end
+		end
+		if n > 0 then return sum / n end
+		return nil
+	end
+	local gatePos = pivotPos(gate)
+	local housePos = pivotPos(house)
+	if not gatePos or not housePos then return false end
 	local ox, oz = gatePos.X - housePos.X, gatePos.Z - housePos.Z
 	local om = math.sqrt(ox * ox + oz * oz)
 	if om < 0.01 then return false end
