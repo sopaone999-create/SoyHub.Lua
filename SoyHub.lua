@@ -8328,6 +8328,7 @@ OPTS.zfarmSearchRange = tonumber(OPTS.zfarmSearchRange) or 280
 OPTS.zfarmWakeDist = tonumber(OPTS.zfarmWakeDist) or 58
 OPTS.zfarmSpeed = tonumber(OPTS.zfarmSpeed) or 40
 OPTS.zfarmFoxPet = OPTS.zfarmFoxPet ~= false
+OPTS.zfarmLootBodies = OPTS.zfarmLootBodies ~= false
 
 local STEP_INTERVAL = 0.22
 local zf = STATE.zfarm or {}
@@ -8963,6 +8964,32 @@ local function farmTick(dt, f)
 		farmSetStatus("shooting " .. kind .. " (" .. math.floor(dist) .. "m) [" .. tostring(curPocket.Id) .. " " .. tostring(mag) .. "/" .. tostring(reserve) .. "]")
 		return
 	end
+	-- ===== body search: no live targets nearby -> walk to fallen zombies and press Search =====
+	if OPTS.zfarmLootBodies ~= false then
+		local bodies = farmLootTargets(root.Position, math.max(searchRange, 420))
+		local body = bodies[1]
+		if body then
+			if body.dist > 3.2 then
+				farmMoveToward(root, char, body.part.Position, 2.6, dt)
+				farmSetStatus("looting: walking to " .. body.kind .. " body (" .. math.floor(body.dist) .. "m)")
+				return
+			end
+			if now >= (zf.lootNextAt or 0) then
+				local cash = farmCash()
+				local okB = pcall(function() body.prompt:InputHoldBegin() end)
+				if okB then
+					zf.lootHold = { prompt = body.prompt, at = now, z = body.z, cash = cash, kind = body.kind }
+					zf.lootPending = { prompt = body.prompt, at = now, z = body.z, cash = cash, kind = body.kind }
+					zf.lootAttempts = (zf.lootAttempts or 0) + 1
+					farmSetStatus("searching " .. body.kind .. " body...")
+					return
+				end
+				zf.lootNextAt = now + 0.3
+			end
+			farmSetStatus("searching " .. body.kind .. " body...")
+			return
+		end
+	end
 	-- ===== no zombies in search range: go wake / clear the nearest InfestedPlace =====
 	local places = farmPlaces(O, root.Position)
 	if #places == 0 then
@@ -8992,7 +9019,7 @@ local function farmTick(dt, f)
 end
 
 makeHeader(combatRight, "zombie auto farm")
-makeHint(combatRight, "zombie farm (outskirts)", "Max Fox note: ROB RUNNERS has no Fox gun. Red Fox is an Outskirts pet (finds extra souls, bites zombies). Farm uses your strongest hotbar gun (Auto Best = HX-60/HK416 class) and auto-equips Red Fox when owned. Only active at your Outskirts plot (never the city).")
+makeHint(combatRight, "zombie farm (outskirts)", "Max Fox note: ROB RUNNERS has no Fox gun. Red Fox is an Outskirts pet (finds extra souls, bites zombies). Farm uses your strongest hotbar gun (Auto Best = LK-55/HK416 class), auto-equips Red Fox when owned, then walks to fallen zombies and searches their bodies for cash. Only active at your Outskirts plot (never the city).")
 
 registerFeature("Zombie Auto Farm", {
 	name = "Zombie Farm", section = combatRight, icon = ICON.kill,
@@ -9016,10 +9043,20 @@ registerFeature("Zombie Auto Farm", {
 		zf.noLosTime = 0
 		zf.avoidSign = 1
 		zf.avoiding = false
+		if zf.lootHold then
+			local p = zf.lootHold.prompt
+			if p then pcall(function() p:InputHoldEnd() end) end
+		end
+		zf.lootHold = nil
+		zf.lootPending = nil
+		zf.lootNextAt = 0
 		if on then
 			zf.kills = 0
 			zf.shots = 0
 			zf.reloads = 0
+			zf.searched = 0
+			zf.cashLoot = 0
+			zf.lootAttempts = 0
 		end
 		local slotNow = nil
 		if STATE.equippedMagInfo then
@@ -9061,6 +9098,10 @@ combatRight:Toggle({
 	Name = "Auto Equip Red Fox Pet", Default = OPTS.zfarmFoxPet,
 	Callback = function(v) OPTS.zfarmFoxPet = v end,
 }, "ZFarmFoxPet")
+combatRight:Toggle({
+	Name = "Search Bodies for Cash", Default = OPTS.zfarmLootBodies,
+	Callback = function(v) OPTS.zfarmLootBodies = v end,
+}, "ZFarmLoot")
 
 STATE.zfarmPocketInfo = farmPocketInfo
 STATE.zfarmCfg = farmCfg
