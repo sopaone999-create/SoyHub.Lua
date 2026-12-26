@@ -8278,6 +8278,907 @@ registerFeature("Wallbang / Penetration", {
 	apply = function(on) OPTS.wallbang = on end,
 })
 
+;(function() -- Outskirts zombie helpers + Zombie Auto Farm (own scope keeps main chunk registers low)
+function zombieIsAlive(z)
+	if not z or not z.Parent then return false end
+	local h = z:GetAttribute("Health")
+	if h ~= nil then return (tonumber(h) or 0) > 0 end
+	if z:GetAttribute("Fallen") ~= nil then return false end
+	local hum = z:FindFirstChildOfClass("Humanoid")
+	return hum ~= nil and hum.Health > 0
+end
+
+function zombieAimPart(z)
+	if not z then return nil end
+	for _, nm in ipairs({ "UpperTorso", "Head", "LowerTorso", "HumanoidRootPart", "Torso" }) do
+		local p = z:FindFirstChild(nm)
+		if p and p:IsA("BasePart") then return p end
+	end
+	return nil
+end
+
+function zombieRootPart(z)
+	if not z then return nil end
+	local r = z:FindFirstChild("HumanoidRootPart")
+	if r and r:IsA("BasePart") then return r end
+	return zombieAimPart(z)
+end
+
+function getZombieModels()
+	local folder = Workspace:FindFirstChild("Zombies")
+	local list = {}
+	if not folder then return list end
+	for _, z in ipairs(folder:GetChildren()) do
+		if z:IsA("Model") and zombieIsAlive(z) then list[#list + 1] = z end
+	end
+	return list
+end
+
+-- Zombie ESP defaults (real Health attribute on ROB RUNNERS zombies is 1..0 HP fraction)
+OPTS.zespBoxStyle = OPTS.zespBoxStyle or "Corner"
+OPTS.zespName = OPTS.zespName ~= false
+OPTS.zespHealthBar = OPTS.zespHealthBar ~= false
+OPTS.zespDistance = OPTS.zespDistance ~= false
+OPTS.zespTracers = OPTS.zespTracers == true
+OPTS.zespRange = tonumber(OPTS.zespRange) or 500
+-- Zombie Auto Farm defaults
+OPTS.zfarmWeapon = OPTS.zfarmWeapon or "Auto Best"
+OPTS.zfarmKillRange = tonumber(OPTS.zfarmKillRange) or 32
+OPTS.zfarmSearchRange = tonumber(OPTS.zfarmSearchRange) or 280
+OPTS.zfarmWakeDist = tonumber(OPTS.zfarmWakeDist) or 58
+OPTS.zfarmSpeed = tonumber(OPTS.zfarmSpeed) or 40
+OPTS.zfarmFoxPet = OPTS.zfarmFoxPet ~= false
+
+local STEP_INTERVAL = 0.22
+local zf = STATE.zfarm or {}
+STATE.zfarm = zf
+zf.kills = zf.kills or 0
+zf.status = zf.status or "idle"
+
+local function farmSetStatus(msg) zf.status = msg end
+
+local function flatDist(a, b)
+	return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
+-- In-plot detection: the game sets LocalPlayer "Hexagon" ONLY inside Outskirts plots.
+-- In the city Hexagon is nil (Zone/ZoneName are set instead); PlotHexagon lingers, so it is never used.
+local function farmInOutskirts()
+	local hex = LocalPlayer:GetAttribute("Hexagon")
+	if type(hex) ~= "string" or hex == "" then return nil end
+	local O = Workspace:FindFirstChild("Outskirts")
+	if not O then return nil end
+	return hex, O
+end
+
+local function farmGroundY(char, x, fromY, z)
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	local ex = { char }
+	for _, nm in ipairs({ "Zombies", "Effects", "Loot" }) do
+		local f = Workspace:FindFirstChild(nm)
+		if f then ex[#ex + 1] = f end
+	end
+	rp.FilterDescendantsInstances = ex
+	rp.IgnoreWater = true
+	local hit = Workspace:Raycast(Vector3.new(x, fromY + 5, z), Vector3.new(0, -45, 0), rp)
+	return hit and hit.Position.Y or nil
+end
+
+local function farmHotbarSize()
+	local ok, items = pcall(function() return require(ReplicatedStorage.Shared.Config.Items) end)
+	return (ok and type(items) == "table" and tonumber(items.HotbarSize)) or 5
+end
+
+local function farmPocketInfo(ctrl)
+	if not ctrl or not ctrl.store or type(ctrl.store.Get) ~= "function" then return nil end
+	local inv = ctrl.store.Get("Inventory")
+	local pockets = type(inv) == "table" and type(inv.Pockets) == "table" and inv.Pockets or nil
+	if not pockets then return nil end
+	return pockets, ctrl.store.Get("EquippedSlot"), ctrl.store
+end
+
+local function farmCfg(id)
+	local list = GAME_HOOKS.weaponConfigs and GAME_HOOKS.weaponConfigs.List
+	return type(list) == "table" and list[id] or nil
+end
+
+local function farmIsGun(cfg)
+	if type(cfg) ~= "table" then return false end
+	if cfg.Melee == true or cfg.Class == "Knife" then return false end
+	return true
+end
+
+local function farmDps(cfg)
+	if type(cfg) ~= "table" then return 0 end
+	local dmg = tonumber(cfg.Damage) or 0
+	local rpm = tonumber(cfg.RPM) or 0
+	if dmg <= 0 or rpm <= 0 then return 0 end
+	return dmg * rpm / 60
+end
+
+local function farmWeaponLabel(id)
+	local cfg = farmCfg(id)
+	if type(cfg) == "table" and cfg.Name then return tostring(cfg.Name) .. " (" .. tostring(id) .. ")" end
+	return tostring(id or "?")
+end
+
+-- Only hotbar pockets (Items.HotbarSize = 5) can be selected with the game's own SelectSlot.
+-- Empty-mag guns are heavily down-ranked so a loaded backup auto-swaps in instead of dry-firing.
+local function farmPickAutoBest(pockets, hotbar, curNum)
+	local bestSlot, bestId, bestScore = nil, nil, -1
+	local curScore = -1
+	for i = 1, hotbar do
+		local p = pockets[tostring(i)]
+		local cfg = type(p) == "table" and p.Kind == "Weapon" and farmCfg(p.Id) or nil
+		if farmIsGun(cfg) then
+			local mag = tonumber(p.Mag) or 0
+			local res = tonumber(p.Reserve) or 0
+			local ammo = mag + res
+			if ammo > 0 then
+				local score = farmDps(cfg) + math.min(ammo, 400) * 0.015
+				if mag <= 0 then score *= 0.25 end
+				if i == curNum then curScore = score end
+				if score > bestScore then bestScore = score; bestSlot = i; bestId = p.Id end
+			end
+		end
+	end
+	if bestSlot and curNum and curScore >= 0 and curScore >= bestScore * 0.97 then
+		local curP = pockets[tostring(curNum)]
+		if curP then return curNum, curP.Id end
+	end
+	return bestSlot, bestId
+end
+
+local function farmPickWeapon(ctrl)
+	local pockets, curSlot = farmPocketInfo(ctrl)
+	if not pockets then return nil end
+	local hotbar = farmHotbarSize()
+	local curNum = tonumber(curSlot)
+	if curNum and curNum > hotbar then curNum = nil end
+	local want = tostring(OPTS.zfarmWeapon or "Auto Best")
+	if want == "Current" then
+		if curNum then
+			local p = pockets[tostring(curNum)]
+			local cfg = type(p) == "table" and p.Kind == "Weapon" and farmCfg(p.Id) or nil
+			if farmIsGun(cfg) and ((tonumber(p.Mag) or 0) + (tonumber(p.Reserve) or 0)) > 0 then
+				return curNum, p.Id, nil
+			end
+		end
+		want = "Auto Best"
+	end
+	if want ~= "Auto Best" then
+		local foundSlot
+		for k, p in pairs(pockets) do
+			if type(p) == "table" and p.Kind == "Weapon" and tostring(p.Id) == want then
+				local kn = tonumber(k)
+				if kn then
+					if not foundSlot or kn < foundSlot then foundSlot = kn end
+				end
+			end
+		end
+		if foundSlot then
+			local p = pockets[tostring(foundSlot)]
+			local cfg = type(p) == "table" and farmCfg(p.Id) or nil
+			if foundSlot > hotbar then
+				local fbSlot, fbId = farmPickAutoBest(pockets, hotbar, curNum)
+				return fbSlot, fbId, "backpack weapon " .. tostring(want) .. " (slot " .. tostring(foundSlot) .. ") is not on the 5-slot hotbar"
+			end
+			if type(p) == "table" and farmIsGun(cfg) and ((tonumber(p.Mag) or 0) + (tonumber(p.Reserve) or 0)) > 0 then
+				return foundSlot, p.Id, nil
+			end
+		end
+	end
+	local slot, id = farmPickAutoBest(pockets, hotbar, curNum)
+	if not slot then return nil, nil, "no loaded gun on the hotbar" end
+	return slot, id, (want ~= "Auto Best") and ("requested " .. tostring(want) .. " not available; Auto Best") or nil
+end
+
+-- Auto-equip the Red Fox pet when the player owns one (Data.Pets.Owned is keyed by pet uid).
+-- No-op when no Fox is owned. Remote invoke is spawned so it never yields the feature loop.
+local function farmEnsureFox(ctrl)
+	local now = os.clock()
+	if now - (zf.petAt or 0) < 3 or zf.foxBusy then return end
+	zf.petAt = now
+	local data = type(ctrl.store.Data) == "function" and ctrl.store.Data() or nil
+	local pets = type(data) == "table" and data.Pets or nil
+	local owned = type(pets) == "table" and pets.Owned or nil
+	if type(owned) ~= "table" or next(owned) == nil then zf.foxNote = "no pets owned" return end
+	local okLib, PetsLib = pcall(function() return require(ReplicatedStorage.Shared.Lib.Pets) end)
+	if not okLib or type(PetsLib) ~= "table" or type(PetsLib.Pet) ~= "function" then return end
+	local foxUid = nil
+	for uid in pairs(owned) do
+		local okP, pet = pcall(PetsLib.Pet, pets, uid)
+		if okP and type(pet) == "table" and pet.Kind == "Fox" then foxUid = uid break end
+	end
+	if not foxUid then zf.foxNote = "no Red Fox owned" return end
+	if pets.Out == foxUid then zf.foxNote = "Red Fox out" return end
+	zf.foxBusy = true
+	task.spawn(function()
+		local okI, res = pcall(function() return GAME_HOOKS.netInvoke("Pets.Out", foxUid) end)
+		zf.foxBusy = false
+		zf.petAt = os.clock()
+		if okI and type(res) == "table" and res.ok then
+			zf.foxNote = "equipped Red Fox"
+		else
+			zf.foxNote = "Fox equip failed: " .. tostring(type(res) == "table" and res.err or res)
+		end
+	end)
+end
+
+local function farmScanZombies(rootPos, range)
+	local list = {}
+	local now = os.clock()
+	local vel = zf.zvel
+	if not vel then vel = setmetatable({}, { __mode = "k" }); zf.zvel = vel end
+	local seen = {}
+	for _, z in ipairs(getZombieModels()) do
+		local r = zombieRootPart(z)
+		if r then
+			local dist = flatDist(rootPos, r.Position)
+			if dist <= range then
+				local prev = vel[z]
+				local closing = 0
+				local dtv = prev and (now - prev.t) or 0
+				if prev and dtv > 0.02 and dtv < 0.9 then
+					local vx = (r.Position.X - prev.pos.X) / dtv
+					local vz = (r.Position.Z - prev.pos.Z) / dtv
+					local dx, dz = rootPos.X - r.Position.X, rootPos.Z - r.Position.Z
+					local m = math.sqrt(dx * dx + dz * dz)
+					if m > 0.01 then closing = math.clamp((vx * dx + vz * dz) / m, -25, 60) end
+				end
+				vel[z] = { pos = r.Position, t = now }
+				seen[z] = true
+				-- approaching zombies are pulled forward, then nearest first
+				local score = dist - math.max(0, closing) * 1.35
+				if z == zf.target then score -= 2.5 end
+				list[#list + 1] = { z = z, root = r, dist = dist, closing = closing, score = score }
+			end
+		end
+	end
+	for z in pairs(vel) do
+		if not seen[z] and (not z.Parent or not zombieIsAlive(z)) then vel[z] = nil end
+	end
+	table.sort(list, function(a, b) return a.score < b.score end)
+	return list
+end
+
+local function farmPlaces(O, rootPos)
+	local CS = game:GetService("CollectionService")
+	local now = os.clock()
+	if not zf.placesAt or now - zf.placesAt > 1.0 then
+		zf.placesAt = now
+		local list = {}
+		for _, p in ipairs(CS:GetTagged("InfestedPlace")) do
+			if p:IsDescendantOf(O) then
+				local center = p:GetAttribute("Center")
+				if typeof(center) == "Vector3" then list[#list + 1] = { inst = p, center = center } end
+			end
+		end
+		zf.placesCache = list
+	end
+	local out = {}
+	for _, e in ipairs(zf.placesCache or {}) do
+		local p = e.inst
+		if p.Parent then
+			local st = tostring(p:GetAttribute("State") or "")
+			local left = tonumber(p:GetAttribute("Left")) or 0
+			if left > 0 and (st == "Awake" or st == "Full") then
+				local d = flatDist(rootPos, e.center)
+				if d <= 1200 then
+					out[#out + 1] = { inst = p, center = e.center, state = st, left = left, dist = d, title = tostring(p:GetAttribute("Title") or p.Name) }
+				end
+			end
+		end
+	end
+	-- finish an already-awake place first, then the nearest dormant place to wake
+	table.sort(out, function(a, b)
+		local pa = (a.state == "Awake") and 0 or 1
+		local pb = (b.state == "Awake") and 0 or 1
+		if pa ~= pb then return pa < pb end
+		return a.dist < b.dist
+	end)
+	return out
+end
+
+-- Incremental CFrame ground stepping (16-stud single teleports rubber-band; <= ~10 studs every 0.22s
+-- with a brief CFrame re-assert works, verified live at the plot).
+local function farmMoveToward(root, char, targetPos, stopDist, dt)
+	local pos = root.Position
+	local dx, dz = targetPos.X - pos.X, targetPos.Z - pos.Z
+	local d = math.sqrt(dx * dx + dz * dz)
+	if d <= stopDist + 0.5 or d < 0.01 then return false, d end
+	zf.stepTimer = (zf.stepTimer or 0) - dt
+	if zf.stepTimer > 0 then return false, d end
+	local speed = math.clamp(tonumber(OPTS.zfarmSpeed) or 40, 8, 80)
+	local stepLen = math.clamp(speed * STEP_INTERVAL, 3, 15)
+	if stepLen > d - stopDist then stepLen = math.max(0.8, d - stopDist) end
+	local ux, uz = dx / d, dz / d
+	local cf = nil
+	for _, ang in ipairs({ 0, 0.55, -0.55, 1.05, -1.05 }) do
+		local tx, tz = ux, uz
+		if ang ~= 0 then
+			local cs, sn = math.cos(ang), math.sin(ang)
+			tx, tz = ux * cs - uz * sn, ux * sn + uz * cs
+		end
+		local nx, nz = pos.X + tx * stepLen, pos.Z + tz * stepLen
+		local gy = farmGroundY(char, nx, pos.Y, nz)
+		if gy then cf = CFrame.new(nx, gy + 3.25, nz) break end
+	end
+	if not cf then
+		zf.stepTimer = 0.1
+		zf.stuckSteps = (zf.stuckSteps or 0) + 1
+		return false, d
+	end
+	root.CFrame = cf
+	zf.pendingCF = cf
+	zf.pendingAt = os.clock()
+	zf.stepTimer = STEP_INTERVAL
+	zf.steps = (zf.steps or 0) + 1
+	return true, d - stepLen
+end
+
+-- Camera-aimed nativeFire: the game's real WeaponController fire closure. internalFire keeps the
+-- scoped Fire hook out of zombie shots (Silent Aim targets players only) and the camera is restored.
+local function farmAimAndFire(part)
+	local camNow = getCamera()
+	if not camNow or not part or not part.Parent then return false end
+	local oldCF = camNow.CFrame
+	camNow.CFrame = CFrame.lookAt(oldCF.Position, part.Position)
+	STATE.internalFire = true
+	local ok = pcall(nativeFire)
+	STATE.internalFire = false
+	camNow.CFrame = oldCF
+	zf.lastShotAt = os.clock()
+	zf.shots = (zf.shots or 0) + 1
+	return ok
+end
+
+local function farmResetTransient(clearTarget)
+	zf.pendingCF = nil
+	zf.stepTimer = 0
+	zf.placesAt = nil
+	if clearTarget then zf.target = nil; zf.targetAlive = false end
+end
+
+local function farmTick(dt, f)
+	local now = os.clock()
+	local hex, O = farmInOutskirts()
+	if not hex then
+		zf.target = nil
+		farmSetStatus("idle: not at an Outskirts plot (city blocked)")
+		return
+	end
+	local char = getChar()
+	local root = getRoot()
+	local hum = getHumanoid()
+	if not char or not root or not hum or hum.Health <= 0 then
+		zf.target = nil
+		farmSetStatus("waiting: respawning")
+		return
+	end
+	if STATE.inSafeZone() then
+		zf.target = nil
+		farmSetStatus("waiting: safe zone")
+		return
+	end
+	if zf.pendingCF then
+		local age = now - (zf.pendingAt or 0)
+		if age >= 0.10 and age < 0.20 then
+			pcall(function() root.CFrame = zf.pendingCF end)
+		elseif age >= 0.20 then
+			zf.pendingCF = nil
+		end
+	end
+	-- kill bookkeeping for the zombie we were shooting
+	if zf.target and zf.targetAlive then
+		if not zombieIsAlive(zf.target) then
+			zf.targetAlive = false
+			zf.kills = (zf.kills or 0) + 1
+			zf.lastKillAt = now
+			zf.lastKillKind = tostring(zf.target:GetAttribute("Kind") or "Zombie")
+		end
+	end
+	local ctrl = getReloadController()
+	local pockets, curSlot = farmPocketInfo(ctrl)
+	if not ctrl or not pockets or not ctrl.wc then
+		farmSetStatus("waiting: weapon controller")
+		return
+	end
+	if tostring(curSlot) ~= tostring(zf.seenSlot) then
+		if zf.seenSlot ~= nil and curSlot ~= nil then zf.equipSettleAt = now + 0.42 end
+		zf.seenSlot = tostring(curSlot)
+	end
+	if OPTS.zfarmFoxPet ~= false then farmEnsureFox(ctrl) end
+	-- ===== weapon selection (hotbar only, verified slots 1..5) =====
+	local wantSlot, wantId, note = farmPickWeapon(ctrl)
+	if wantSlot and tostring(wantSlot) ~= tostring(curSlot) then
+		local dstr = tostring(wantSlot)
+		if zf.blockedSlot == dstr and now < (zf.blockedUntil or 0) then
+			note = "could not equip " .. farmWeaponLabel(wantId or "") .. "; using current gun"
+		elseif zf.lastSwitchSlot == dstr and tostring(zf.lastSwitchFrom) == tostring(curSlot)
+			and now - (zf.lastSwitchAt or 0) < 1.2 then
+			farmSetStatus("switching to " .. farmWeaponLabel(wantId or "") .. " ...")
+			return
+		elseif zf.lastSwitchSlot == dstr and tostring(zf.lastSwitchFrom) == tostring(curSlot) then
+			zf.blockedSlot = dstr
+			zf.blockedUntil = now + 12
+			note = "could not equip " .. farmWeaponLabel(wantId or "")
+		else
+			zf.lastSwitchSlot = dstr
+			zf.lastSwitchFrom = tostring(curSlot)
+			zf.lastSwitchAt = now
+			local okS = pcall(function() ctrl.wc:SelectSlot(tonumber(wantSlot)) end)
+			zf.switchAttempts = (zf.switchAttempts or 0) + 1
+			if not okS then zf.blockedSlot = dstr; zf.blockedUntil = now + 12 end
+			farmSetStatus("equipping " .. farmWeaponLabel(wantId or "") .. " ...")
+			return
+		end
+	end
+	pockets, curSlot = farmPocketInfo(ctrl)
+	local curPocket = type(pockets) == "table" and pockets[tostring(curSlot)] or nil
+	local curCfg = type(curPocket) == "table" and curPocket.Kind == "Weapon" and farmCfg(curPocket.Id) or nil
+	if not farmIsGun(curCfg) then
+		farmSetStatus(note or "no usable gun on the hotbar")
+		return
+	end
+	local mag = tonumber(curPocket.Mag) or 0
+	local reserve = tonumber(curPocket.Reserve) or 0
+	local reloading = STATE.isReloadingActive(ctrl)
+	if reloading and mag > 0 then
+		if not STATE.cancelReloadForFire(ctrl) then
+			farmSetStatus("cancelling reload...")
+			return
+		end
+	end
+	-- ===== zombie acquisition (approaching + nearest first) =====
+	local searchRange = math.clamp(tonumber(OPTS.zfarmSearchRange) or 280, 60, 800)
+	local zlist = farmScanZombies(root.Position, searchRange)
+	local zentry = zlist[1]
+	if zentry then
+		if zf.target ~= zentry.z then
+			zf.target = zentry.z
+			zf.targetAlive = true
+		end
+		local z = zentry.z
+		local kind = tostring(z:GetAttribute("Kind") or "Zombie")
+		local dist = zentry.dist
+		local killRange = math.clamp(tonumber(OPTS.zfarmKillRange) or 32, 15, 90)
+		-- ===== ammo / reload / backup swap =====
+		if mag <= 0 then
+			if reloading then
+				if dist < 13 then
+					-- back away while reloading so melee zombies cannot reach us
+					local rp = zentry.root.Position
+					local away = Vector3.new(root.Position.X + (root.Position.X - rp.X) * 4, 0, root.Position.Z + (root.Position.Z - rp.Z) * 4)
+					farmMoveToward(root, char, away, 0, dt)
+					farmSetStatus("reloading... (backing off)")
+				else
+					farmSetStatus("reloading...")
+				end
+				return
+			end
+			if reserve > 0 then
+				pcall(function() if ctrl.wc and type(ctrl.wc.Reload) == "function" then ctrl.wc:Reload() end end)
+				zf.reloads = (zf.reloads or 0) + 1
+				farmSetStatus("reloading " .. farmWeaponLabel(curPocket.Id) .. "...")
+				return
+			end
+			local alt = STATE.findBackupWeaponSlot(ctrl, curSlot)
+			if alt and tostring(alt) ~= tostring(curSlot) then
+				pcall(function() ctrl.wc:SelectSlot(tonumber(alt)) end)
+				farmSetStatus("out of ammo: swapping to backup...")
+				return
+			end
+			farmSetStatus("out of ammo on the hotbar (restock/refill)")
+			return
+		end
+		-- ===== engage or close distance =====
+		local part = zombieAimPart(z)
+		if not part then return end
+		local camNow = getCamera()
+		local los = true
+		if camNow and type(raycastVisible) == "function" then
+			los = raycastVisible(camNow.CFrame.Position, part.Position, z)
+		end
+		local canShoot = dist <= killRange and los
+		if not canShoot then
+			local stop = los and math.max(12, killRange - 3) or 9
+			if not los and dist <= killRange then stop = 8 end
+			farmMoveToward(root, char, zentry.root.Position, stop, dt)
+			farmSetStatus("hunting " .. kind .. " (" .. math.floor(dist) .. "m" .. (los and "" or ", no LOS") .. ")")
+			return
+		end
+		zf.pendingCF = nil
+		zf.stepTimer = 0
+		if now < (zf.equipSettleAt or 0) then
+			if dist < 12 then
+				local rp = zentry.root.Position
+				local away = Vector3.new(root.Position.X + (root.Position.X - rp.X) * 4, 0, root.Position.Z + (root.Position.Z - rp.Z) * 4)
+				farmMoveToward(root, char, away, 0, dt)
+			end
+			farmSetStatus("readying " .. farmWeaponLabel(curPocket.Id) .. "...")
+			return
+		end
+		local fireInfo = GAME_HOOKS.getWeaponFireInfo()
+		local interval = math.clamp(tonumber(fireInfo.interval) or 0.09, 0.05, 0.6)
+		if fireInfo.semi then interval = math.max(interval + 0.04, 0.12) end
+		if now - (zf.lastShotAt or 0) < interval then return end
+		farmAimAndFire(part)
+		farmSetStatus("shooting " .. kind .. " (" .. math.floor(dist) .. "m) [" .. tostring(curPocket.Id) .. " " .. tostring(mag) .. "/" .. tostring(reserve) .. "]")
+		return
+	end
+	-- ===== no zombies in search range: go wake / clear the nearest InfestedPlace =====
+	local places = farmPlaces(O, root.Position)
+	if #places == 0 then
+		zf.target = nil
+		farmSetStatus("no infested places left nearby (waiting for refill)")
+		return
+	end
+	local p = places[1]
+	if zf.placeInst ~= p.inst then
+		zf.placeInst = p.inst
+		zf.placeWait = 0
+	end
+	local wakeDist = math.clamp(tonumber(OPTS.zfarmWakeDist) or 58, 25, 130)
+	local stopDist = p.state == "Awake" and math.min(wakeDist, 42) or wakeDist
+	if p.dist > stopDist + 1.5 then
+		zf.placeWait = 0
+		farmMoveToward(root, char, p.center, stopDist, dt)
+		if zf.blockedSlot or note then end
+		farmSetStatus("moving to " .. p.title .. " [" .. p.state .. "] (" .. math.floor(p.dist) .. "m)")
+	else
+		zf.placeWait = (zf.placeWait or 0) + dt
+		if p.state == "Full" and zf.placeWait > 2.0 then
+			-- wake nudge: walk closer if the place has not flipped to Awake yet
+			farmMoveToward(root, char, p.center, 22, dt)
+		end
+		farmSetStatus("waiting for zombies at " .. p.title .. " [" .. p.state .. ", left " .. tostring(p.left) .. "]")
+	end
+end
+
+makeHeader(combatRight, "zombie auto farm")
+makeHint(combatRight, "zombie farm (outskirts)", "Max Fox note: ROB RUNNERS has no Fox gun. Red Fox is an Outskirts pet (finds extra souls, bites zombies). Farm uses your strongest hotbar gun (Auto Best = HX-60/HK416 class) and auto-equips Red Fox when owned. Only active at your Outskirts plot (never the city).")
+
+registerFeature("Zombie Auto Farm", {
+	name = "Zombie Farm", section = combatRight, icon = ICON.kill,
+	mode = "Toggle",
+	apply = function(on)
+		local st = STATE.zfarm
+		if not st then return end
+		zf.target = nil
+		zf.targetAlive = false
+		zf.pendingCF = nil
+		zf.stepTimer = 0
+		zf.lastSwitchSlot = nil
+		zf.lastSwitchFrom = nil
+		zf.seenSlot = tostring((STATE.equippedMagInfo and select(2, STATE.equippedMagInfo()) or nil) or "")
+		if not on then zf.status = "idle" end
+	end,
+	tick = farmTick,
+})
+
+combatRight:Dropdown({
+	Name = "Farm Weapon", Search = false, Multi = false, Required = true,
+	Options = { "Auto Best", "HK416", "M82", "M240", "BADGER", "Current" }, Default = 1,
+	Callback = function(v) OPTS.zfarmWeapon = v end,
+}, "ZFarmWeapon")
+combatRight:Slider({
+	Name = "Farm Kill Range", Default = OPTS.zfarmKillRange, Minimum = 15, Maximum = 90,
+	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
+	Callback = function(v) OPTS.zfarmKillRange = v end,
+}, "ZFarmKillRange")
+combatRight:Slider({
+	Name = "Farm Search Range", Default = OPTS.zfarmSearchRange, Minimum = 60, Maximum = 800,
+	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
+	Callback = function(v) OPTS.zfarmSearchRange = v end,
+}, "ZFarmSearchRange")
+combatRight:Slider({
+	Name = "Farm Wake Distance", Default = OPTS.zfarmWakeDist, Minimum = 25, Maximum = 130,
+	DisplayMethod = "Round", Precision = 0, Suffix = " studs",
+	Callback = function(v) OPTS.zfarmWakeDist = v end,
+}, "ZFarmWakeDist")
+combatRight:Slider({
+	Name = "Farm Move Speed", Default = OPTS.zfarmSpeed, Minimum = 12, Maximum = 80,
+	DisplayMethod = "Round", Precision = 0, Suffix = " studs/s",
+	Callback = function(v) OPTS.zfarmSpeed = v end,
+}, "ZFarmSpeed")
+combatRight:Toggle({
+	Name = "Auto Equip Red Fox Pet", Default = OPTS.zfarmFoxPet,
+	Callback = function(v) OPTS.zfarmFoxPet = v end,
+}, "ZFarmFoxPet")
+
+STATE.zfarmPocketInfo = farmPocketInfo
+STATE.zfarmCfg = farmCfg
+STATE.zfarmIsGun = farmIsGun
+STATE.zfarmDps = farmDps
+STATE.zfarmHotbar = farmHotbarSize
+STATE.zfarmLabel = farmWeaponLabel
+end)()
+
+;(function() -- PvP combat combos: one-click loadout stacks + sniper->auto Swap Burst (single existing Fire hook)
+STATE.pvpComboSpecs = STATE.pvpComboSpecs or {}
+STATE.pvpComboState = STATE.pvpComboState or { owners = {}, prev = {} }
+
+local function pvpComboApply(comboId, on)
+	local spec = STATE.pvpComboSpecs[comboId]
+	local st = STATE.pvpComboState
+	local features = STATE.features
+	if not spec or not st or not features then return end
+	if on then
+		if activePanic then return end
+		for _, fid in ipairs(spec.features) do
+			local feat = features[fid]
+			if feat then
+				local owners = st.owners[fid]
+				if not owners then owners = {}; st.owners[fid] = owners end
+				if next(owners) == nil then
+					st.prev[fid] = { state = feat.state == true }
+				end
+				owners[comboId] = true
+				if feat.state ~= true then
+					feat.state = true
+					pcall(syncFeature, feat)
+					pcall(function() if feat.toggleObj then feat.toggleObj:UpdateState(true) end end)
+					pcall(refreshFeatureDisplay, feat)
+				end
+			end
+		end
+	else
+		for _, fid in ipairs(spec.features) do
+			local owners = st.owners[fid]
+			if owners and owners[comboId] then
+				owners[comboId] = nil
+				if next(owners) == nil then
+					st.owners[fid] = nil
+					local feat = features[fid]
+					local prev = st.prev[fid]
+					st.prev[fid] = nil
+					if feat and prev and not activePanic then
+						feat.state = prev.state == true
+						pcall(syncFeature, feat)
+						pcall(function() if feat.toggleObj then feat.toggleObj:UpdateState(feat.state) end end)
+						pcall(refreshFeatureDisplay, feat)
+					end
+				end
+			end
+		end
+	end
+end
+STATE.pvpComboApply = pvpComboApply
+
+makeHeader(combatRight, "pvp combat combos")
+makeHint(combatRight, "all pvp combos", "One toggle stacks each combo through the existing Silent Aim / nativeFire pipeline (no extra Fire hooks). Turning a combo off restores whatever you had on before. Swap Burst: visible enemy in your FOV ring -> sniper shot -> quick-swap to your best auto gun -> burst.")
+
+local PVP_COMBO_DEFS = {
+	{
+		id = "PvP Combo: One-Tap", name = "PvP One-Tap", icon = ICON.aim,
+		features = { "Silent Aim", "Fast Bullet / Insta Hit", "No Spread", "No Recoil", "Wallbang / Penetration", "Hitbox Expander (HBE)" },
+	},
+	{
+		id = "PvP Combo: Rage", name = "PvP Rage", icon = ICON.kill,
+		features = { "Silent Aim", "Fast Bullet / Insta Hit", "No Spread", "No Recoil", "Wallbang / Penetration",
+			"Hitbox Expander (HBE)", "Visualise Hitbox Chams", "Triggerbot", "Rapid Fire", "Semi to Full Auto",
+			"Damage Defense", "Backtrack", "Magic Bullet", "Bullet Manipulator" },
+	},
+	{
+		id = "PvP Combo: Legit", name = "PvP Legit", icon = ICON.silent,
+		features = { "Silent Aim", "Fast Bullet / Insta Hit", "No Spread", "No Recoil", "Damage Defense" },
+	},
+	{
+		id = "PvP Combo: Defense", name = "PvP Defense", icon = ICON.anti,
+		features = { "Damage Defense", "No Recoil", "No Spread", "Anti-Aim", "Anti-Hit / Anti-Backtrack", "Anti-Selection", "Anti-Fling / No Velocity" },
+	},
+}
+
+for _, def in ipairs(PVP_COMBO_DEFS) do
+	STATE.pvpComboSpecs[def.id] = def
+	registerFeature(def.id, {
+		name = def.name, section = combatRight, icon = def.icon,
+		mode = "Toggle",
+		apply = function(on) pvpComboApply(def.id, on) end,
+	})
+end
+
+local sc = STATE.swapCombo or {}
+STATE.swapCombo = sc
+sc.phase = sc.phase or "idle"
+sc.shots = sc.shots or 0
+sc.sniperShots = sc.sniperShots or 0
+sc.swaps = sc.swaps or 0
+sc.bursts = sc.bursts or 0
+sc.attempts = sc.attempts or 0
+
+local function swapHotbarWeapons(ctrl)
+	local fine = STATE.zfarmPocketInfo
+	if type(fine) ~= "function" then return nil end
+	local pockets, curSlot = fine(ctrl)
+	if not pockets then return nil end
+	local hotbar = STATE.zfarmHotbar and STATE.zfarmHotbar() or 5
+	local isGun, dps, getCfg = STATE.zfarmIsGun, STATE.zfarmDps, STATE.zfarmCfg
+	local bestSlot, bestDps, sniperSlot, sniperDmg = nil, -1, nil, -1
+	for i = 1, hotbar do
+		local p = pockets[tostring(i)]
+		local cfg = type(p) == "table" and p.Kind == "Weapon" and getCfg(p.Id) or nil
+		if isGun(cfg) then
+			local mag = tonumber(p.Mag) or 0
+			local mode = tostring(cfg.Mode or "Auto")
+			local dmg = tonumber(cfg.Damage) or 0
+			if mag > 0 and mode == "Auto" then
+				local d = dps(cfg)
+				if d > bestDps then bestDps = d; bestSlot = i end
+			end
+			if mag > 0 and (cfg.Class == "Sniper" or mode == "Bolt") and dmg >= 55 then
+				if dmg > sniperDmg then sniperDmg = dmg; sniperSlot = i end
+			end
+		end
+	end
+	return bestSlot, sniperSlot, curSlot
+end
+
+local function swapSelect(ctrl, slot, now)
+	if not slot or not ctrl or not ctrl.wc or type(ctrl.wc.SelectSlot) ~= "function" then return false end
+	local sstr = tostring(slot)
+	if sc.lastSwitchSlot == sstr and now - (sc.lastSwitchAt or 0) < 0.9 then return false end
+	sc.lastSwitchSlot = sstr
+	sc.lastSwitchAt = now
+	pcall(function() ctrl.wc:SelectSlot(tonumber(slot)) end)
+	sc.swaps = (sc.swaps or 0) + 1
+	return true
+end
+
+local function swapAimFire(part)
+	local cam = getCamera()
+	if not cam or not part or not part.Parent then return false end
+	local oldCF = cam.CFrame
+	cam.CFrame = CFrame.lookAt(oldCF.Position, part.Position)
+	-- No internalFire here: with Silent Aim / Insta Hit combos active the scoped Fire hook
+	-- rewrites these shots onto the acquired target; without them nativeFire uses this camera aim.
+	local ok = pcall(nativeFire)
+	cam.CFrame = oldCF
+	sc.shots = (sc.shots or 0) + 1
+	return ok
+end
+
+local function swapTargetValid(tt)
+	if not tt or tt.visible ~= true or not tt.part or not tt.part.Parent then return false end
+	local t = tt.target
+	if not t or not t.player or not t.char or not t.char.Parent or not t.hum then return false end
+	if t.hum.Health <= 0 or not isCombatTarget(t.player, t.char) then return false end
+	return true
+end
+
+local function swapComboTick(dt, f)
+	local now = os.clock()
+	if STATE.inSafeZone() then sc.phase = "idle" return end
+	local char, hum = getChar(), getHumanoid()
+	if not char or not hum or hum.Health <= 0 then sc.phase = "idle" return end
+	local ctrl = getReloadController()
+	local bestSlot, sniperSlot, curSlot = swapHotbarWeapons(ctrl)
+	if not bestSlot then sc.phase = "idle" return end
+	local mp = UserInputService:GetMouseLocation()
+	local function acquire()
+		local tt = STATE.smartSilentTarget(mp)
+		if tt and tt.visible == true and swapTargetValid(tt) then return tt end
+		return nil
+	end
+	if sc.phase == "idle" then
+		if now < (sc.cooldownUntil or 0) then return end
+		local tt = acquire()
+		if not tt then return end
+		sc.target = tt
+		sc.startedAt = now
+		sc.attempts = (sc.attempts or 0) + 1
+		if sniperSlot and sniperSlot ~= bestSlot then
+			if tostring(curSlot) ~= tostring(sniperSlot) then
+				swapSelect(ctrl, sniperSlot, now)
+				sc.phase = "wait_sniper"
+				sc.phaseAt = now
+			else
+				sc.phase = "sniper"
+				sc.phaseAt = now
+			end
+		else
+			if tostring(curSlot) ~= tostring(bestSlot) then
+				swapSelect(ctrl, bestSlot, now)
+				sc.phase = "wait_auto"
+				sc.phaseAt = now
+			else
+				sc.phase = "burst"
+				sc.phaseAt = now + 0.15
+				sc.burstShots = 0
+				sc.burstUntil = now + 1.6
+			end
+		end
+		return
+	elseif sc.phase == "wait_sniper" then
+		if tostring(curSlot) == tostring(sniperSlot) then
+			sc.phase = "sniper"
+			sc.phaseAt = now
+		elseif now - (sc.phaseAt or 0) > 0.9 then
+			sc.phase = "idle"; sc.cooldownUntil = now + 0.5
+			sc.lastSwitchSlot = nil
+		end
+		return
+	elseif sc.phase == "wait_auto" then
+		if tostring(curSlot) == tostring(bestSlot) then
+			sc.phase = "burst"
+			sc.phaseAt = now + 0.32
+			sc.burstShots = 0
+			sc.burstUntil = now + 1.8
+			sc.bursts = (sc.bursts or 0) + 1
+		elseif now - (sc.phaseAt or 0) > 0.9 then
+			sc.phase = "idle"; sc.cooldownUntil = now + 0.5
+			sc.lastSwitchSlot = nil
+		end
+		return
+	elseif sc.phase == "sniper" then
+		if now - (sc.phaseAt or 0) < 0.34 then return end
+		local tt = sc.target
+		if not swapTargetValid(tt) then
+			sc.phase = "idle"; sc.cooldownUntil = now + 0.45
+			return
+		end
+		local pockets = STATE.zfarmPocketInfo(ctrl)
+		local p = pockets and pockets[tostring(curSlot)]
+		if type(p) == "table" and (tonumber(p.Mag) or 0) > 0 then
+			local head = tt.target.head or tt.part
+			if head and head.Parent then
+				swapAimFire(head)
+				sc.sniperShots = (sc.sniperShots or 0) + 1
+			end
+		end
+		if tostring(curSlot) ~= tostring(bestSlot) then
+			sc.lastSwitchSlot = nil -- allow the immediate swap back to the auto gun
+			swapSelect(ctrl, bestSlot, now)
+			sc.phase = "wait_auto"
+			sc.phaseAt = now
+			sc.burstUntil = now + 2.0
+		else
+			sc.phase = "burst"
+			sc.phaseAt = now + 0.18
+			sc.burstShots = 0
+			sc.burstUntil = now + 1.8
+			sc.bursts = (sc.bursts or 0) + 1
+		end
+		return
+	elseif sc.phase == "burst" then
+		if now < (sc.phaseAt or 0) then return end
+		local tt = sc.target
+		if now > (sc.burstUntil or 0) or not swapTargetValid(tt) then
+			sc.phase = "idle"; sc.cooldownUntil = now + 0.55
+			return
+		end
+		local fireInfo = GAME_HOOKS.getWeaponFireInfo()
+		local interval = math.clamp(tonumber(fireInfo.interval) or 0.08, 0.055, 0.5)
+		if now - (sc.lastShotAt or 0) < interval then return end
+		local pockets = STATE.zfarmPocketInfo(ctrl)
+		local p = pockets and pockets[tostring(curSlot)]
+		if type(p) ~= "table" or (tonumber(p.Mag) or 0) <= 0 then
+			pcall(function() if ctrl.wc and type(ctrl.wc.Reload) == "function" then ctrl.wc:Reload() end end)
+			sc.phase = "idle"; sc.cooldownUntil = now + 0.8
+			return
+		end
+		sc.lastShotAt = now
+		sc.burstShots = (sc.burstShots or 0) + 1
+		swapAimFire(tt.part)
+		return
+	end
+end
+
+registerFeature("PvP Combo: Swap Burst", {
+	name = "PvP Swap Burst", section = combatRight, icon = ICON.speed,
+	mode = "Toggle",
+	apply = function(on)
+		sc.phase = "idle"
+		sc.cooldownUntil = 0
+		sc.target = nil
+		sc.lastSwitchSlot = nil
+	end,
+	tick = swapComboTick,
+})
+end)()
+
 end
 
 do
