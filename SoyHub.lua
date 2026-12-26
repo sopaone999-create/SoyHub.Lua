@@ -8591,6 +8591,46 @@ local function farmPlaces(O, rootPos)
 	return out
 end
 
+-- Fallen zombies keep an unsearched ProximityPrompt ("Search" / "Body", key E, hold 0) inside
+-- their UpperTorso. Searching sets the zombie's "Searched" attribute to true, disables the
+-- prompt and pays cash straight to Data.Cash. Hold-open / hold-end triggers it just like the
+-- player holding E; each search is confirmed via the Searched attribute before counting it.
+local function farmCash()
+	local ctrl = STATE.reloadController
+	if ctrl and ctrl.store and type(ctrl.store.Data) == "function" then
+		local ok, d = pcall(ctrl.store.Data)
+		if ok and type(d) == "table" then return tonumber(d.Cash) or 0 end
+	end
+	return nil
+end
+
+local function farmLootTargets(rootPos, range)
+	local folder = Workspace:FindFirstChild("Zombies")
+	local list = {}
+	if not folder then return list end
+	for _, z in ipairs(folder:GetChildren()) do
+		if z:IsA("Model") and z:GetAttribute("Searched") ~= true then
+			local h = z:GetAttribute("Health")
+			local dead = (h ~= nil and (tonumber(h) or 0) <= 0) or z:GetAttribute("Fallen") ~= nil
+			if dead then
+				local part = z:FindFirstChild("UpperTorso")
+				if not (part and part:IsA("BasePart")) then part = z:FindFirstChild("HumanoidRootPart") end
+				if part and part:IsA("BasePart") then
+					local prompt = part:FindFirstChildOfClass("ProximityPrompt") or z:FindFirstChildWhichIsA("ProximityPrompt", true)
+					if prompt and prompt.Enabled then
+						local dist = flatDist(rootPos, part.Position)
+						if dist <= range then
+							list[#list + 1] = { z = z, part = part, prompt = prompt, dist = dist, kind = tostring(z:GetAttribute("Kind") or "Zombie") }
+						end
+					end
+				end
+			end
+		end
+	end
+	table.sort(list, function(a, b) return a.dist < b.dist end)
+	return list
+end
+
 -- Horizontal obstacle probe used by farm movement. The game's solid scenery (racks, crates,
 -- shack walls) blocks walking but the downward ground ray never sees it, so every step also
 -- tests two low rays against the world (never against characters / zombies / fx / loot).
@@ -8729,6 +8769,27 @@ local function farmTick(dt, f)
 			zf.kills = (zf.kills or 0) + 1
 			zf.lastKillAt = now
 			zf.lastKillKind = tostring(zf.target:GetAttribute("Kind") or "Zombie")
+		end
+	end
+	-- finish a body-search hold (released after a short press) and confirm the search landed
+	if zf.lootHold and now - (zf.lootHold.at or 0) >= 0.09 then
+		local p = zf.lootHold.prompt
+		if p then pcall(function() p:InputHoldEnd() end) end
+		zf.lootHold = nil
+		zf.lootNextAt = now + 0.12
+	end
+	if zf.lootPending then
+		local lp = zf.lootPending
+		local done = (not lp.z) or (not lp.z.Parent) or lp.z:GetAttribute("Searched") == true or (lp.prompt and not lp.prompt.Enabled)
+		if done then
+			zf.searched = (zf.searched or 0) + 1
+			local c = farmCash()
+			if c and lp.cash then zf.cashLoot = (zf.cashLoot or 0) + math.max(0, c - lp.cash) end
+			zf.lastSearchedAt = now
+			zf.lastSearchedKind = lp.kind
+			zf.lootPending = nil
+		elseif now - (lp.at or 0) > 1.2 then
+			zf.lootPending = nil
 		end
 	end
 	local ctrl = getReloadController()
