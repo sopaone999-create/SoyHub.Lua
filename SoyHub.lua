@@ -8815,6 +8815,89 @@ local function farmResetTransient(clearTarget)
 	if clearTarget then zf.target = nil; zf.targetAlive = false end
 end
 
+-- The player's own plot (Plot_1) has a fenced yard whose front gate auto-swings open only when
+-- it is UNLOCKED and the owner stands right in front of it. After a respawn inside the yard the
+-- farm cannot step through the fence, so when the gate is shut and we are on the yard side it
+-- unlocks the gate through the same remote the laptop's "Front gate" switch uses, walks up to
+-- the gap so the server opens it, then steps out to the outside point.
+local function farmGateAssist(root, char, O, hex, dt, now)
+	local h = O:FindFirstChild(hex)
+	if not h then return false end
+	local gate, plot
+	for _, c in ipairs(h:GetChildren()) do
+		if c.Name:match("^Plot") then
+			local g = c:FindFirstChild("Gate")
+			if g then gate = g; plot = c break end
+		end
+	end
+	if not gate then return false end
+	local ll, lr = gate:FindFirstChild("Leaf_Left"), gate:FindFirstChild("Leaf_Right")
+	if not ll and not lr then return false end
+	local locked = ll ~= nil and ll:GetAttribute("Locked") == true
+	local open = (lr ~= nil and lr:GetAttribute("Open") == true) or (ll ~= nil and ll:GetAttribute("Open") == true)
+	if open then
+		zf.gateExit = nil
+		return false
+	end
+	local buildings = plot:FindFirstChild("Buildings")
+	local house = buildings and buildings:FindFirstChild("House")
+	if not house then return false end
+	local gatePos = gate:GetPivot().Position
+	local housePos = house:GetPivot().Position
+	local ox, oz = gatePos.X - housePos.X, gatePos.Z - housePos.Z
+	local om = math.sqrt(ox * ox + oz * oz)
+	if om < 0.01 then return false end
+	ox, oz = ox / om, oz / om -- outward: from the house toward the gate and out through it
+	local pos = root.Position
+	local side = (pos.X - gatePos.X) * ox + (pos.Z - gatePos.Z) * oz -- > 0 outside, < 0 inside the yard
+	if side > 1.5 then
+		zf.gateExit = nil
+		return false
+	end
+	local gx, gz = gatePos.X, gatePos.Z
+	local flatGate = math.sqrt((pos.X - gx) * (pos.X - gx) + (pos.Z - gz) * (pos.Z - gz))
+	if flatGate > 260 then return false end
+	if locked and now >= (zf.gateUnlockAt or 0) and not zf.gateBusy then
+		zf.gateUnlockAt = now + 2.5
+		local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+		local action = remotes and remotes:FindFirstChild("Action")
+		if action then
+			zf.gateBusy = true
+			task.spawn(function()
+				pcall(function() action:InvokeServer("Plots.Lock", "Gate", false) end)
+				zf.gateBusy = false
+				zf.gateUnlockAt = os.clock() + 1.0
+			end)
+		end
+	end
+	local ge = zf.gateExit
+	if not ge then ge = { phase = "approach" }; zf.gateExit = ge end
+	if ge.phase == "approach" then
+		if flatGate <= 3.2 then
+			ge.phase = "open"
+			ge.at = now
+		else
+			farmSetStatus(locked and "unlocking plot front gate..." or "walking to plot front gate...")
+			farmMoveToward(root, char, Vector3.new(gx, gatePos.Y, gz), 1.8, dt)
+			return true
+		end
+	end
+	if ge.phase == "open" then
+		if open then
+			ge.phase = "through"
+		else
+			farmSetStatus(locked and "unlocking plot front gate..." or "opening plot front gate...")
+			if now - (ge.at or now) > 7 then zf.gateExit = nil end
+			return true
+		end
+	end
+	local through = Vector3.new(gx + ox * 17, 0, gz + oz * 17)
+	farmMoveToward(root, char, through, 2.5, dt)
+	farmSetStatus("leaving plot through the front gate...")
+	if side > 7 then zf.gateExit = nil end
+	return true
+end
+
 local function farmTick(dt, f)
 	local now = os.clock()
 	local hex, O = farmInOutskirts()
@@ -9144,6 +9227,7 @@ local function farmTick(dt, f)
 		end
 	end
 	-- ===== no zombies in search range: go wake / clear the nearest InfestedPlace =====
+	if farmGateAssist(root, char, O, hex, dt, now) then return end
 	local places = farmPlaces(O, root.Position)
 	if #places == 0 then
 		zf.target = nil
@@ -9226,6 +9310,8 @@ registerFeature("Zombie Auto Farm", {
 		zf.placeSkip = nil
 		zf.lootSkip = nil
 		zf.moveWatch = nil
+		zf.gateExit = nil
+		zf.gateUnlockAt = 0
 		zf.avoidFlipAt = 0
 		zf.stuckSteps = 0
 		zf.dmgTarget = nil
