@@ -9106,6 +9106,10 @@ local function farmTick(dt, f)
 		farmSetStatus("waiting: safe zone")
 		return
 	end
+	-- remember recent hits so blacklisted zombies that are actually attacking us get re-engaged
+	local hpNow = hum.Health
+	if zf.lastHp and hpNow < zf.lastHp - 0.5 then zf.lastHurtAt = now end
+	zf.lastHp = hpNow
 	if zf.pendingCF then
 		local age = now - (zf.pendingAt or 0)
 		if age >= 0.10 and age < 0.20 then
@@ -9219,8 +9223,17 @@ local function farmTick(dt, f)
 	-- of dry-hunting at "no LOS" forever.
 	local bl = zf.blacklist
 	if not bl then bl = {}; zf.blacklist = bl end
+	local hurtRecently = zf.lastHurtAt ~= nil and now - zf.lastHurtAt < 1.5
 	for k, untilT in pairs(bl) do
-		if now >= untilT or not k.Parent or not zombieIsAlive(k) then bl[k] = nil end
+		if now >= untilT or not k.Parent or not zombieIsAlive(k) then
+			bl[k] = nil
+		elseif hurtRecently then
+			-- Something is hurting us: never stand still and ignore a live zombie within melee
+			-- reach just because it was skipped earlier (damage watchdog / LOS skip) - drop its
+			-- blacklist entry so the farm fights back instead of dying over a loot body.
+			local kr = zombieRootPart(k)
+			if kr and flatDist(kr.Position, root.Position) <= 16 then bl[k] = nil end
+		end
 	end
 	local origin = (type(getShotOrigin) == "function" and getShotOrigin()) or (root.Position + Vector3.new(0, 2, 0))
 	local zfolderRef = Workspace:FindFirstChild("Zombies")
@@ -9350,7 +9363,7 @@ local function farmTick(dt, f)
 			zf.dmgAt = now
 		end
 		if (zf.shots or 0) - (zf.dmgShots or 0) >= 12 then
-			bl[z] = now + 90
+			bl[z] = now + 45
 			zf.target = nil
 			zf.targetAlive = false
 			zf.dmgTarget = nil
@@ -9502,6 +9515,8 @@ registerFeature("Zombie Auto Farm", {
 		zf.gateExit = nil
 		zf.gateUnlockAt = 0
 		zf.yardReturn = nil
+		zf.lastHp = nil
+		zf.lastHurtAt = nil
 		zf.avoidFlipAt = 0
 		zf.stuckSteps = 0
 		zf.dmgTarget = nil
