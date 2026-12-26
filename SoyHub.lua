@@ -9031,6 +9031,9 @@ local function farmTick(dt, f)
 			return
 		end
 	end
+	-- respawned inside the plot yard with the front gate shut? unlocking + walking out comes
+	-- before hunting: zombies outside the fence can never be reached from in here.
+	if farmGateAssist(root, char, O, hex, dt, now) then return end
 	-- ===== zombie acquisition (approaching + nearest first, LOS-aware) =====
 	local searchRange = math.clamp(tonumber(OPTS.zfarmSearchRange) or 280, 60, 800)
 	local zlist = farmScanZombies(root.Position, searchRange)
@@ -9244,7 +9247,6 @@ local function farmTick(dt, f)
 		end
 	end
 	-- ===== no zombies in search range: go wake / clear the nearest InfestedPlace =====
-	if farmGateAssist(root, char, O, hex, dt, now) then return end
 	local places = farmPlaces(O, root.Position)
 	if #places == 0 then
 		zf.target = nil
