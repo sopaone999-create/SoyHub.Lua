@@ -8843,13 +8843,18 @@ local function farmTick(dt, f)
 			zf.pendingCF = nil
 		end
 	end
-	-- kill bookkeeping for the zombie we were shooting
-	if zf.target and zf.targetAlive then
-		if not zombieIsAlive(zf.target) then
-			zf.targetAlive = false
+	-- kill bookkeeping: every zombie the farm actually shot at is tracked, so kills still get
+	-- counted when the target flips between converging zombies (only watching zf.target
+	-- missed most kills while a pack surrounded the player).
+	local eng = zf.engaged
+	if not eng then eng = setmetatable({}, { __mode = "k" }); zf.engaged = eng end
+	for z in pairs(eng) do
+		if not z.Parent or not zombieIsAlive(z) then
+			eng[z] = nil
+			if zf.target == z then zf.targetAlive = false end
 			zf.kills = (zf.kills or 0) + 1
 			zf.lastKillAt = now
-			zf.lastKillKind = tostring(zf.target:GetAttribute("Kind") or "Zombie")
+			zf.lastKillKind = tostring(z:GetAttribute("Kind") or "Zombie")
 		end
 	end
 	-- finish a body-search hold (released after a short press) and confirm the search landed
@@ -8980,7 +8985,7 @@ local function farmTick(dt, f)
 		-- ===== ammo / reload / backup swap =====
 		if mag <= 0 then
 			if reloading then
-				if dist < 13 then
+				if dist < 18 then
 					-- back away while reloading so melee zombies cannot reach us
 					local rp = zentry.root.Position
 					local away = Vector3.new(root.Position.X + (root.Position.X - rp.X) * 4, 0, root.Position.Z + (root.Position.Z - rp.Z) * 4)
@@ -9079,6 +9084,24 @@ local function farmTick(dt, f)
 			farmSetStatus("skipping " .. kind .. " (not taking damage)")
 			return
 		end
+		-- Kite: standing still lets a pack of melee zombies surround and shred us. Whenever any
+		-- live zombie is inside ~9 studs, step away from the nearest one while still firing.
+		if dist < 9.5 then
+			local nearZ, nearD = nil, 1e9
+			for _, e in ipairs(zlist) do
+				if not bl[e.z] and e.dist < nearD then nearZ = e.z; nearD = e.dist end
+			end
+			local rp = nearZ and zombieRootPart(nearZ) or zentry.root
+			if rp then
+				local px, pz = root.Position.X, root.Position.Z
+				local ax, az = px - rp.Position.X, pz - rp.Position.Z
+				local m = math.sqrt(ax * ax + az * az)
+				if m > 0.01 then
+					farmMoveToward(root, char, Vector3.new(px + ax / m * 25, 0, pz + az / m * 25), 0, dt)
+				end
+			end
+		end
+		eng[z] = true
 		farmAimAndFire(part)
 		farmSetStatus("shooting " .. kind .. " (" .. math.floor(dist) .. "m) [" .. tostring(curPocket.Id) .. " " .. tostring(mag) .. "/" .. tostring(reserve) .. "]")
 		return
@@ -9207,6 +9230,7 @@ registerFeature("Zombie Auto Farm", {
 		zf.dmgTarget = nil
 		zf.dmgSig = nil
 		zf.dmgShots = nil
+		zf.engaged = nil
 		if zf.lootHold then
 			local p = zf.lootHold.prompt
 			if p then pcall(function() p:InputHoldEnd() end) end
