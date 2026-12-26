@@ -8591,8 +8591,35 @@ local function farmPlaces(O, rootPos)
 	return out
 end
 
+-- Horizontal obstacle probe used by farm movement. The game's solid scenery (racks, crates,
+-- shack walls) blocks walking but the downward ground ray never sees it, so every step also
+-- tests two low rays against the world (never against characters / zombies / fx / loot).
+local function farmPathClear(char, pos, tx, tz, len)
+	local rp = zf.horizRP
+	if not rp then
+		rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.IgnoreWater = true
+		zf.horizRP = rp
+	end
+	local ex = { char }
+	for _, nm in ipairs({ "Zombies", "Effects", "Loot", "Zones", "Souls" }) do
+		local f = Workspace:FindFirstChild(nm)
+		if f then ex[#ex + 1] = f end
+	end
+	rp.FilterDescendantsInstances = ex
+	local dx, dz = tx * len, tz * len
+	for _, oy in ipairs({ -0.55, -1.75 }) do
+		local hit = Workspace:Raycast(Vector3.new(pos.X, pos.Y + oy, pos.Z), Vector3.new(dx, 0, dz), rp)
+		if hit then return false end
+	end
+	return true
+end
+
 -- Incremental CFrame ground stepping (16-stud single teleports rubber-band; <= ~10 studs every 0.22s
--- with a brief CFrame re-assert works, verified live at the plot).
+-- with a brief CFrame re-assert works, verified live at the plot). When the straight line is
+-- blocked by scenery the step angle swings sideways (same side first, so it slides around the
+-- obstacle instead of grinding into it), with a shorter fallback step for tight gaps.
 local function farmMoveToward(root, char, targetPos, stopDist, dt)
 	local pos = root.Position
 	local dx, dz = targetPos.X - pos.X, targetPos.Z - pos.Z
@@ -8604,21 +8631,36 @@ local function farmMoveToward(root, char, targetPos, stopDist, dt)
 	local stepLen = math.clamp(speed * STEP_INTERVAL, 3, 15)
 	if stepLen > d - stopDist then stepLen = math.max(0.8, d - stopDist) end
 	local ux, uz = dx / d, dz / d
-	local cf = nil
-	for _, ang in ipairs({ 0, 0.55, -0.55, 1.05, -1.05 }) do
-		local tx, tz = ux, uz
-		if ang ~= 0 then
-			local cs, sn = math.cos(ang), math.sin(ang)
-			tx, tz = ux * cs - uz * sn, ux * sn + uz * cs
+	local sign = zf.avoidSign or 1
+	local angles = { 0, 0.55 * sign, -0.55 * sign, 1.05 * sign, -1.05 * sign, 1.6 * sign, -1.6 * sign, 2.2 * sign, -2.2 * sign }
+	local cf, picked = nil, nil
+	for _, tryLen in ipairs({ stepLen, math.max(2.2, stepLen * 0.5) }) do
+		for _, ang in ipairs(angles) do
+			local tx, tz = ux, uz
+			if ang ~= 0 then
+				local cs, sn = math.cos(ang), math.sin(ang)
+				tx, tz = ux * cs - uz * sn, ux * sn + uz * cs
+			end
+			local nx, nz = pos.X + tx * tryLen, pos.Z + tz * tryLen
+			local gy = farmGroundY(char, nx, pos.Y, nz)
+			if gy and farmPathClear(char, pos, tx, tz, tryLen) then
+				cf = CFrame.new(nx, gy + 3.25, nz)
+				picked = ang
+				break
+			end
 		end
-		local nx, nz = pos.X + tx * stepLen, pos.Z + tz * stepLen
-		local gy = farmGroundY(char, nx, pos.Y, nz)
-		if gy then cf = CFrame.new(nx, gy + 3.25, nz) break end
+		if cf then break end
 	end
 	if not cf then
 		zf.stepTimer = 0.1
 		zf.stuckSteps = (zf.stuckSteps or 0) + 1
 		return false, d
+	end
+	if picked ~= 0 then
+		zf.avoiding = true
+		if picked * sign < 0 then zf.avoidSign = -sign end
+	else
+		zf.avoiding = false
 	end
 	root.CFrame = cf
 	zf.pendingCF = cf
