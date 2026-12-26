@@ -11858,8 +11858,25 @@ function updateZombieEsp()
 			end
 		end
 	end
-	for key, d in pairs(drawPool()["ZESP"] or {}) do
-		if not used[key] then pcall(function() d.Visible = false end) end
+	-- Hide drawings whose zombie is gone and remove them once they have been idle for a
+	-- while: the pool otherwise keeps every zombie ever drawn (one new key per zombie model,
+	-- 13 Drawings each), which grows into thousands of objects over a long farm session.
+	local lastUsed = STATE.zespLastUsed
+	if not lastUsed then lastUsed = {}; STATE.zespLastUsed = lastUsed end
+	local zpool = drawPool()["ZESP"] or {}
+	for key, d in pairs(zpool) do
+		if used[key] then
+			lastUsed[key] = now
+		else
+			pcall(function() d.Visible = false end)
+			local last = lastUsed[key] or now
+			lastUsed[key] = last
+			if now - last > 12 then
+				pcall(function() d:Remove() end)
+				zpool[key] = nil
+				lastUsed[key] = nil
+			end
+		end
 	end
 end
 
