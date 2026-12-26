@@ -9084,8 +9084,40 @@ local function farmYardReturn(root, char, dt)
 	return true
 end
 
+-- The portal opens the game's TravelMap screen ("WHERE TO?" under RobRunnerMenus). The farm
+-- picks its plot with the Travel.Pick remote directly, which teleports but leaves that screen
+-- open (the game's own GO button also calls OnClose). Close it the same way the screen's
+-- "BACKSPACE  Stay here" hint does, only while the map is actually showing and the game window
+-- is focused (native input is ignored while the game is unfocused, so it retries for a while).
+local function farmTravelMapVisible()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local menus = pg and pg:FindFirstChild("RobRunnerMenus")
+	if not menus then return false end
+	for _, d in ipairs(menus:GetDescendants()) do
+		if d:IsA("TextLabel") and d.Visible and d.Text == "WHERE TO?" then return true end
+	end
+	return false
+end
+
+local function farmCloseTravelMap(now)
+	local untilT = zf.closeMapUntil
+	if not untilT then return end
+	if now >= untilT then zf.closeMapUntil = nil; return end
+	if now < (zf.nextMapKeyAt or 0) then return end
+	if not farmTravelMapVisible() then zf.closeMapUntil = nil; return end
+	zf.nextMapKeyAt = now + 0.45
+	if type(isrbxactive) == "function" and isrbxactive() and type(keypress) == "function" then
+		task.spawn(function()
+			pcall(keypress, 0x08)
+			task.wait(0.06)
+			if type(keyrelease) == "function" then pcall(keyrelease, 0x08) end
+		end)
+	end
+end
+
 local function farmTick(dt, f)
 	local now = os.clock()
+	if zf.closeMapUntil then farmCloseTravelMap(now) end
 	local hex, O = farmInOutskirts()
 	local char = getChar()
 	local root = getRoot()
@@ -9537,6 +9569,8 @@ registerFeature("Zombie Auto Farm", {
 		zf.gateExit = nil
 		zf.gateUnlockAt = 0
 		zf.yardReturn = nil
+		zf.closeMapUntil = nil
+		zf.nextMapKeyAt = 0
 		zf.lastHp = nil
 		zf.lastHurtAt = nil
 		zf.avoidFlipAt = 0
