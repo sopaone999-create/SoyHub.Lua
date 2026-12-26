@@ -9059,6 +9059,8 @@ local function farmYardReturn(root, char, dt)
 				yr.busy = false
 				if ok and type(res) == "table" and res.ok then
 					yr.pickedAt = os.clock()
+					zf.closeMapUntil = os.clock() + 20
+					zf.nextMapKeyAt = 0
 				else
 					yr.errCount = (yr.errCount or 0) + 1
 					yr.lastErr = tostring(type(res) == "table" and res.err or res)
