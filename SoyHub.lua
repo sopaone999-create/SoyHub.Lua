@@ -9149,8 +9149,23 @@ local function farmTick(dt, f)
 			zf.lastSearchedAt = now
 			zf.lastSearchedKind = lp.kind
 			zf.lootPending = nil
-		elseif now - (lp.at or 0) > 1.2 then
+			if lp.z and zf.lootFail then zf.lootFail[lp.z] = nil end
+		elseif now - (lp.at or 0) > 0.9 then
+			-- no Searched attribute landed: the prompt didn't activate (camera blocked by cover,
+			-- body wedged against scenery, ...). Count a miss on this body; after 3 misses it is
+			-- skipped for a while so one stubborn body can never stall looting forever.
 			zf.lootPending = nil
+			if lp.z and lp.z.Parent then
+				local lf = zf.lootFail
+				if not lf then lf = {}; zf.lootFail = lf end
+				lf[lp.z] = (lf[lp.z] or 0) + 1
+				if lf[lp.z] >= 3 then
+					local skip = zf.lootSkip
+					if not skip then skip = {}; zf.lootSkip = skip end
+					skip[lp.z] = now + 45
+					lf[lp.z] = nil
+				end
+			end
 		end
 	end
 	local ctrl = getReloadController()
