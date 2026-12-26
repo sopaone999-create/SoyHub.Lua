@@ -9400,13 +9400,33 @@ local function farmTick(dt, f)
 		local los = zlos == true
 		local canShoot = dist <= killRange and los
 		if not canShoot then
-			if not los and dist <= 8 then
-				zf.noLosTime = (zf.noLosTime or 0) + dt
-				if zf.noLosTime > 2.0 then
-					-- Still blocked after walking right up to it: skip this one for a few seconds
-					-- so we either slide around it for another zombie or push on to a new place.
-					bl[z] = now + 7
+			if not los then
+				if zf.noLosTarget ~= z then
+					zf.noLosTarget = z
+					zf.noLosSince = now
+					zf.noLosInitDist = dist
 					zf.noLosTime = 0
+				end
+				if dist <= 8 then
+					zf.noLosTime = (zf.noLosTime or 0) + dt
+				else
+					zf.noLosTime = 0
+				end
+				-- A zombie behind solid cover is only worth chasing for a few seconds: sidestepping
+				-- around a rack/fence can oscillate in place forever (moveWatch only trips on net
+				-- displacement, not a 7-stud back-and-forth), which used to pin the farm at
+				-- "hunting Sprinter (9m, no LOS)" with zero kills. Give it up for a while so the
+				-- farm loots bodies, tries another zombie, or pushes on to the next place.
+				local speedNow = math.clamp(tonumber(OPTS.zfarmSpeed) or 40, 8, 80)
+				local budget = 4.0 + ((zf.noLosInitDist or dist) / speedNow) * 1.25
+				if zf.noLosTime > 2.0 or now - (zf.noLosSince or now) > budget then
+					bl[z] = now + 12
+					zf.noLosTime = 0
+					zf.noLosTarget = nil
+					zf.noLosSince = nil
+					zf.noLosInitDist = nil
+					zf.moveWatch = nil
+					zf.stepTimer = 0
 					zf.target = nil
 					zf.targetAlive = false
 					zf.dmgTarget = nil
@@ -9415,6 +9435,8 @@ local function farmTick(dt, f)
 				end
 			else
 				zf.noLosTime = 0
+				zf.noLosTarget = nil
+				zf.noLosSince = nil
 			end
 			-- Solid scenery between us and the target: walk on it (farmMoveToward swings the
 			-- step sideways around blockers) until we have line of sight or are right next to it.
