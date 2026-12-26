@@ -8917,17 +8917,179 @@ local function farmGateAssist(root, char, O, hex, dt, now)
 	return true
 end
 
+-- The Yard lobby is the city-side hub players land in after a death or a session kick. If the
+-- farm is on and we end up there, walk out through the Front_Yard stairwell into the TO THE CITY
+-- portal and pick our own plot on the travel map (the same Travel.Pick the GO button sends).
+-- Zombies are never hunted in the city: this only travels back out to the Outskirts plot.
+local function farmYardReturn(root, char, dt)
+	local now = os.clock()
+	local zone = tostring(LocalPlayer:GetAttribute("ZoneName") or "")
+	local yr = zf.yardReturn
+	if yr and zone ~= "The Yard" then zf.yardReturn = nil; return false end
+	if not yr then
+		if zone ~= "The Yard" then return false end
+		if tostring(LocalPlayer:GetAttribute("Team") or "") == "Police" then return false end
+		if Workspace:GetAttribute("OutskirtsOpen") == false then return false end
+		local dest = LocalPlayer:GetAttribute("PlotHexagon")
+		if type(dest) ~= "string" or dest == "" then return false end
+		local map = Workspace:FindFirstChild("Map")
+		local pc = map and map:FindFirstChild("Palm_City")
+		local lobby = pc and pc:FindFirstChild("Lobby")
+		local fy = lobby and lobby:FindFirstChild("Front_Yard")
+		local stairs = fy and fy:FindFirstChild("City_Stairs")
+		local trig = stairs and stairs:FindFirstChild("Portal_Trigger")
+		if not (trig and trig:IsA("BasePart")) then return false end
+		local solid = stairs:FindFirstChild("Solid")
+		yr = {
+			phase = "walk",
+			trig = trig,
+			dest = dest,
+			shell = stairs:FindFirstChild("City_Stairs"),
+			cover = fy:FindFirstChild("Ground") and fy.Ground:FindFirstChild("Stairs_Cover"),
+			rail = solid and solid:FindFirstChild("Rail_North"),
+		}
+		zf.yardReturn = yr
+	end
+	-- re-assert the walk step here too (farmTick's pendingCF block is below the hex guard)
+	if zf.pendingCF then
+		local age = now - (zf.pendingAt or 0)
+		if age >= 0.10 and age < 0.20 then
+			pcall(function() root.CFrame = zf.pendingCF end)
+		elseif age >= 0.20 then
+			zf.pendingCF = nil
+		end
+	end
+	local pos = root.Position
+	local tp = yr.trig.Position
+	if yr.phase == "walk" then
+		local top = Vector3.new(0, 0, 1180.5)
+		if flatDist(pos, top) > 3.5 then
+			farmSetStatus("in the Yard lobby: walking to the portal home...")
+			farmMoveToward(root, char, top, 2.0, dt)
+			return true
+		end
+		yr.phase = "descend"
+		zf.stepTimer = 0
+		yr.lastZ = pos.Z
+	end
+	if yr.phase == "descend" or yr.phase == "reenter" then
+		-- stairwell: ground ray that ignores the shell/cover/rail floating above the ramp
+		local rp = yr.rayRP
+		if not rp then
+			rp = RaycastParams.new()
+			rp.FilterType = Enum.RaycastFilterType.Exclude
+			rp.IgnoreWater = true
+			yr.rayRP = rp
+		end
+		local ex = { char }
+		for _, nm in ipairs({ "Zombies", "Effects", "Loot", "Zones", "Souls" }) do
+			local f = Workspace:FindFirstChild(nm)
+			if f then ex[#ex + 1] = f end
+		end
+		for _, v in ipairs({ yr.shell, yr.cover, yr.rail }) do
+			if v then ex[#ex + 1] = v end
+		end
+		rp.FilterDescendantsInstances = ex
+		if yr.lastCF and now - yr.lastCFAt >= 0.06 and now - yr.lastCFAt < 0.14 then
+			pcall(function() root.CFrame = yr.lastCF end)
+		end
+		zf.stepTimer = (zf.stepTimer or 0) - dt
+		if zf.stepTimer <= 0 then
+			local nz
+			if yr.phase == "descend" then
+				nz = math.max(tp.Z + 0.5, pos.Z - 2.4)
+			else
+				nz = math.min(1154.5, pos.Z + 2.4)
+			end
+			local hit = Workspace:Raycast(Vector3.new(0, pos.Y + 4.6, nz), Vector3.new(0, -60, 0), rp)
+			local gy = hit and hit.Position.Y
+			if gy then
+				local cf = CFrame.new(0, gy + 3.25, nz)
+				root.CFrame = cf
+				yr.lastCF = cf
+				yr.lastCFAt = now
+				zf.stepTimer = 0.15
+				yr.lastZ = nz
+			else
+				zf.stepTimer = 0.1
+			end
+		end
+		local curZ = yr.lastZ or pos.Z
+		if yr.phase == "descend" then
+			farmSetStatus("in the Yard lobby: taking the portal home...")
+			if curZ <= tp.Z + 0.7 or pos.Z <= tp.Z + 0.7 then
+				yr.phase = "portal"
+				yr.at = now
+				yr.nextPick = now + 0.6
+				yr.errCount = 0
+				yr.pickedAt = nil
+			end
+		else
+			farmSetStatus("in the Yard lobby: stepping back into the portal...")
+			if curZ >= 1154.0 or pos.Z >= 1154.0 then
+				yr.phase = "descend"
+				zf.stepTimer = 0
+			end
+		end
+		return true
+	end
+	-- phase "portal": standing inside the trigger box; pick our own plot once the map is up
+	farmSetStatus("in the Yard lobby: choosing " .. yr.dest .. " on the travel map...")
+	if now - (yr.at or now) > 12 and not yr.pickedAt then
+		yr.phase = "reenter"
+		yr.at = nil
+		zf.stepTimer = 0
+		return true
+	end
+	if now >= (yr.nextPick or 0) and not yr.busy and not yr.pickedAt then
+		yr.nextPick = now + 1.6
+		local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+		local action = remotes and remotes:FindFirstChild("Action")
+		if action then
+			yr.busy = true
+			local dest = yr.dest
+			task.spawn(function()
+				local ok, res = pcall(function() return action:InvokeServer("Travel.Pick", dest) end)
+				yr.busy = false
+				if ok and type(res) == "table" and res.ok then
+					yr.pickedAt = os.clock()
+				else
+					yr.errCount = (yr.errCount or 0) + 1
+					yr.lastErr = tostring(type(res) == "table" and res.err or res)
+					if yr.errCount >= 2 and os.clock() - (yr.at or os.clock()) > 2.5 then
+						yr.errCount = 0
+						yr.phase = "reenter"
+						yr.at = nil
+						zf.stepTimer = 0
+					end
+				end
+			end)
+		end
+	end
+	if yr.pickedAt and now - yr.pickedAt > 6 and now - (yr.at or now) > 7 then
+		-- pick accepted but no teleport arrived: walk back out and re-arm the portal
+		yr.pickedAt = nil
+		yr.phase = "reenter"
+		yr.at = nil
+		zf.stepTimer = 0
+	end
+	return true
+end
+
 local function farmTick(dt, f)
 	local now = os.clock()
 	local hex, O = farmInOutskirts()
-	if not hex then
-		zf.target = nil
-		farmSetStatus("idle: not at an Outskirts plot (city blocked)")
-		return
-	end
 	local char = getChar()
 	local root = getRoot()
 	local hum = getHumanoid()
+	if not hex then
+		zf.target = nil
+		if char and root and hum and hum.Health > 0 and farmYardReturn(root, char, dt) then return end
+		zf.yardReturn = nil
+		farmSetStatus("idle: not at an Outskirts plot (city blocked)")
+		return
+	end
+	if zf.yardReturn then zf.yardReturn = nil end
 	if not char or not root or not hum or hum.Health <= 0 then
 		zf.target = nil
 		farmSetStatus("waiting: respawning")
@@ -9333,6 +9495,7 @@ registerFeature("Zombie Auto Farm", {
 		zf.moveWatch = nil
 		zf.gateExit = nil
 		zf.gateUnlockAt = 0
+		zf.yardReturn = nil
 		zf.avoidFlipAt = 0
 		zf.stuckSteps = 0
 		zf.dmgTarget = nil
