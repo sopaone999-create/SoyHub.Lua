@@ -8519,15 +8519,25 @@ local function farmScanZombies(rootPos, range)
 			if dist <= range then
 				local prev = vel[z]
 				local closing = 0
-				local dtv = prev and (now - prev.t) or 0
-				if prev and dtv > 0.02 and dtv < 0.9 then
-					local vx = (r.Position.X - prev.pos.X) / dtv
-					local vz = (r.Position.Z - prev.pos.Z) / dtv
+				if not prev then
+					prev = { pos = r.Position, t = now, vx = 0, vz = 0 }
+					vel[z] = prev
+				else
+					-- Sample velocity on a fixed ~0.1s window (tick runs every frame; a raw
+					-- per-frame dt would be < 0.02s and always read as zero).
+					local dtv = now - prev.t
+					if dtv >= 0.09 then
+						local nvx = math.clamp((r.Position.X - prev.pos.X) / dtv, -95, 95)
+						local nvz = math.clamp((r.Position.Z - prev.pos.Z) / dtv, -95, 95)
+						prev.vx = prev.vx * 0.35 + nvx * 0.65
+						prev.vz = prev.vz * 0.35 + nvz * 0.65
+						prev.pos = r.Position
+						prev.t = now
+					end
 					local dx, dz = rootPos.X - r.Position.X, rootPos.Z - r.Position.Z
 					local m = math.sqrt(dx * dx + dz * dz)
-					if m > 0.01 then closing = math.clamp((vx * dx + vz * dz) / m, -25, 60) end
+					if m > 0.01 then closing = math.clamp((prev.vx * dx + prev.vz * dz) / m, -25, 60) end
 				end
-				vel[z] = { pos = r.Position, t = now }
 				seen[z] = true
 				-- approaching zombies are pulled forward, then nearest first
 				local score = dist - math.max(0, closing) * 1.35
@@ -8686,7 +8696,7 @@ local function farmTick(dt, f)
 		return
 	end
 	if tostring(curSlot) ~= tostring(zf.seenSlot) then
-		if zf.seenSlot ~= nil and curSlot ~= nil then zf.equipSettleAt = now + 0.42 end
+		if zf.seenSlot ~= nil and curSlot ~= nil then zf.slotChangedAt = now end
 		zf.seenSlot = tostring(curSlot)
 	end
 	if OPTS.zfarmFoxPet ~= false then farmEnsureFox(ctrl) end
@@ -8791,7 +8801,8 @@ local function farmTick(dt, f)
 		end
 		zf.pendingCF = nil
 		zf.stepTimer = 0
-		if now < (zf.equipSettleAt or 0) then
+		local equipWait = (tonumber(curCfg.EquipTime) or 0.45) + 0.12
+		if zf.slotChangedAt and now - zf.slotChangedAt < equipWait then
 			if dist < 12 then
 				local rp = zentry.root.Position
 				local away = Vector3.new(root.Position.X + (root.Position.X - rp.X) * 4, 0, root.Position.Z + (root.Position.Z - rp.Z) * 4)
@@ -8851,7 +8862,23 @@ registerFeature("Zombie Auto Farm", {
 		zf.stepTimer = 0
 		zf.lastSwitchSlot = nil
 		zf.lastSwitchFrom = nil
-		zf.seenSlot = tostring((STATE.equippedMagInfo and select(2, STATE.equippedMagInfo()) or nil) or "")
+		zf.blockedSlot = nil
+		zf.blockedUntil = 0
+		zf.slotChangedAt = nil
+		zf.lastShotAt = 0
+		zf.placeInst = nil
+		zf.placeWait = 0
+		if on then
+			zf.kills = 0
+			zf.shots = 0
+			zf.reloads = 0
+		end
+		local slotNow = nil
+		if STATE.equippedMagInfo then
+			local okE, _, sl = pcall(STATE.equippedMagInfo)
+			if okE then slotNow = sl end
+		end
+		zf.seenSlot = tostring(slotNow)
 		if not on then zf.status = "idle" end
 	end,
 	tick = farmTick,
